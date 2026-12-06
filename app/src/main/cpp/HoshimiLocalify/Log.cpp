@@ -42,6 +42,14 @@ namespace HoshimiLocal::Log {
         bool pendingClearResult = false;
         bool hasPendingClearResult = false;
         std::mutex clearMutex{};
+
+        bool pendingLinkSheetOpened = false;
+        std::mutex linkSheetMutex{};
+
+        std::string pendingMigratedUserId{};
+        std::string pendingMigratedPassword{};
+        bool hasPendingMigratedCredentials = false;
+        std::mutex migratedCredentialsMutex{};
     }
 
     std::string StringFormat(const char* fmt, ...) {
@@ -261,5 +269,79 @@ namespace HoshimiLocal::Log {
             env->ExceptionClear();
             DebugFmt("ClearUserDataLoop: onClearUserDataDone threw for %d", success ? 1 : 0);
         }
+    }
+
+    void SetLinkPasswordSheetOpened() {
+        std::lock_guard<std::mutex> guard(linkSheetMutex);
+        pendingLinkSheetOpened = true;
+    }
+
+    // Drains the link-password sheet opening to the Kotlin side.
+    void LinkPasswordSheetLoop(JNIEnv *env, jclass clazz) {
+        if (!env || !clazz) return;
+
+        {
+            std::lock_guard<std::mutex> guard(linkSheetMutex);
+            if (!pendingLinkSheetOpened) return;
+            pendingLinkSheetOpened = false;
+        }
+
+        static auto onLinkPasswordSheetOpenedMethodId =
+            env->GetStaticMethodID(clazz, "onLinkPasswordSheetOpened", "()V");
+        if (!onLinkPasswordSheetOpenedMethodId) {
+            if (env->ExceptionCheck()) env->ExceptionClear();
+            Debug("LinkPasswordSheetLoop: onLinkPasswordSheetOpened is missing");
+            return;
+        }
+
+        env->CallStaticVoidMethod(clazz, onLinkPasswordSheetOpenedMethodId);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+
+    void SetMigratedCredentials(const std::string& userId, const std::string& password) {
+        std::lock_guard<std::mutex> guard(migratedCredentialsMutex);
+        pendingMigratedUserId = userId;
+        pendingMigratedPassword = password;
+        hasPendingMigratedCredentials = true;
+    }
+
+    // Drains the credentials of a successful password login to the Kotlin side.
+    void MigratedCredentialsLoop(JNIEnv *env, jclass clazz) {
+        if (!env || !clazz) return;
+
+        std::string userId;
+        std::string password;
+        {
+            std::lock_guard<std::mutex> guard(migratedCredentialsMutex);
+            if (!hasPendingMigratedCredentials) return;
+            userId = pendingMigratedUserId;
+            password = pendingMigratedPassword;
+            hasPendingMigratedCredentials = false;
+        }
+
+        static auto onLinkPasswordMigratedMethodId =
+            env->GetStaticMethodID(clazz, "onLinkPasswordMigrated",
+                                   "(Ljava/lang/String;Ljava/lang/String;)V");
+        if (!onLinkPasswordMigratedMethodId) {
+            if (env->ExceptionCheck()) env->ExceptionClear();
+            Debug("MigratedCredentialsLoop: onLinkPasswordMigrated is missing");
+            std::lock_guard<std::mutex> guard(migratedCredentialsMutex);
+            pendingMigratedUserId.clear();
+            pendingMigratedPassword.clear();
+            return;
+        }
+
+        jstring userIdParam = env->NewStringUTF(userId.c_str());
+        jstring passwordParam = env->NewStringUTF(password.c_str());
+        if (userIdParam && passwordParam) {
+            env->CallStaticVoidMethod(clazz, onLinkPasswordMigratedMethodId, userIdParam, passwordParam);
+        }
+        if (userIdParam) env->DeleteLocalRef(userIdParam);
+        if (passwordParam) env->DeleteLocalRef(passwordParam);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+
+        std::lock_guard<std::mutex> guard(migratedCredentialsMutex);
+        pendingMigratedUserId.clear();
+        pendingMigratedPassword.clear();
     }
 }
