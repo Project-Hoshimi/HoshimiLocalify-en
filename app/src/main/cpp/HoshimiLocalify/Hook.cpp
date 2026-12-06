@@ -1517,10 +1517,10 @@ namespace HoshimiLocal::HookMain {
     // Caption line spacing as a multiple of the caption font size (measured on device at line-height 95%).
     constexpr float kPhoneCaptionLineSpacing = 1.24f;
     // Space kept free above and below the caption block (canvas px).
-    constexpr float kPhoneCaptionPadding = 24.0f;
+    constexpr float kPhoneCaptionPadding = 40.0f;
     // Average glyph advance as a fraction of the font size (measured on device ~0.51; slightly conservative).
     constexpr float kPhoneCaptionCharWidth = 0.52f;
-    constexpr int kPhoneCaptionMaxPercent = 100;
+    constexpr int kPhoneCaptionMaxPercent = 85;
     constexpr int kPhoneCaptionMinPercent = 40;
 
     struct PhoneShiftedTransform {
@@ -1716,7 +1716,7 @@ namespace HoshimiLocal::HookMain {
 
         auto linesAt = [&](int pct) {
             const float charW = fontSize * (static_cast<float>(pct) / 100.0f) * kPhoneCaptionCharWidth;
-            const float wrapW = width * 0.97f;
+            const float wrapW = width * 0.92f;
             int lines = 1;
             float lineW = 0.0f;
             for (size_t i = 0; i < words.size(); ++i) {
