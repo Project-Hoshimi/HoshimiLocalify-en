@@ -24,6 +24,12 @@ object SavedAccountDialogs {
     /** Main-thread only: the picker currently on screen, so duplicate native calls are ignored. */
     private var pickerDialog: AlertDialog? = null
 
+    /**
+     * Main-thread only: the activity that owns the picker. AlertDialog wraps its context in a
+     * ContextThemeWrapper, so the owner must be tracked separately from dialog.context.
+     */
+    private var pickerOwner: Activity? = null
+
     /** Native callback when the in-game "Enter Link Password" sheet opens. */
     fun onLinkPasswordSheetOpened() {
         mainHandler.post {
@@ -80,7 +86,7 @@ object SavedAccountDialogs {
         if (pickerShowing()) return
         val activity = usableActivity() ?: return
         try {
-            pickerDialog = AlertDialog.Builder(activity)
+            val dialog = AlertDialog.Builder(activity)
                 .setTitle("Saved logins ($serverName)")
                 .setItems(accountLabels(accounts)) { _, which ->
                     fillCredentials(filesDir, accounts[which])
@@ -90,8 +96,16 @@ object SavedAccountDialogs {
                     dialog.dismiss()
                     showDeleteList(filesDir, profileId, serverName, accounts)
                 }
-                .setOnDismissListener { pickerDialog = null }
-                .show()
+                .create()
+            dialog.setOnDismissListener {
+                if (pickerDialog === dialog) {
+                    pickerDialog = null
+                    pickerOwner = null
+                }
+            }
+            pickerDialog = dialog
+            pickerOwner = activity
+            dialog.show()
         }
         catch (t: Throwable) {
             Log.e(TAG, "SavedAccountDialogs: cannot build the saved logins dialog (${t.javaClass.simpleName})")
@@ -139,7 +153,9 @@ object SavedAccountDialogs {
         try {
             AlertDialog.Builder(activity)
                 .setTitle("Saved logins ($serverName)")
-                .setItems(accountLabels(accounts)) { _, which ->
+                .setItems(accountLabels(accounts)) { dialog, which ->
+                    // Close the stale list before the confirmation opens; nothing reopens it later.
+                    dialog.dismiss()
                     showDeleteConfirmation(filesDir, accounts[which])
                 }
                 .setNegativeButton("Cancel") { dialog, _ -> dialog.dismiss() }
@@ -225,11 +241,14 @@ object SavedAccountDialogs {
     private fun pickerShowing(): Boolean {
         val dialog = pickerDialog ?: return false
         // Validate the owning activity before the dedupe check so a picker tied to a dead
-        // activity never suppresses a fresh request.
-        val owner = dialog.context as? Activity
-        val ownerGone = owner?.isFinishing == true || owner?.isDestroyed == true
-        if (ownerGone || usableActivity() == null) {
+        // activity never suppresses a fresh request. dialog.context is a ContextThemeWrapper,
+        // so the owner is tracked explicitly when the picker is built.
+        val owner = pickerOwner
+        val ownerGone = owner == null || owner.isFinishing || owner.isDestroyed
+        if (ownerGone || owner !== usableActivity()) {
+            runCatching { dialog.dismiss() }
             pickerDialog = null
+            pickerOwner = null
             return false
         }
         val showing = dialog.isShowing
