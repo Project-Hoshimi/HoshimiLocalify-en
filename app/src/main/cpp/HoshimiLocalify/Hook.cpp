@@ -1512,6 +1512,10 @@ namespace HoshimiLocal::HookMain {
     // During a captioned call we move the portrait and the caller name up so the
     // caption has room above the call timer.
     constexpr float kPhoneCallLayoutShiftY = 220.0f;
+    // Height (canvas px) between the bottom of the moved-up portrait and the top of the call timer.
+    constexpr float kPhoneCaptionAreaHeight = 380.0f;
+    // Caption line spacing as a multiple of the caption font size (measured on device at line-height 95%).
+    constexpr float kPhoneCaptionLineSpacing = 1.24f;
 
     struct PhoneShiftedTransform {
         void* transform;
@@ -1672,16 +1676,22 @@ namespace HoshimiLocal::HookMain {
     // Pick a caption size (percent of the timer font). The portrait and caller
     // name are moved up during captioned calls, so the caption has room for
     // three to five lines above the timer; prefer the largest size that fits.
-    int PhoneSubtitleSizePercent(void* timerComponent, const std::string& caption) {
+    int PhoneSubtitleSizePercent(void* timerComponent, const std::string& caption, int* outLines) {
         const float width = GetTextRectWidth(timerComponent);
         const float fontSize = EnableTextAutoFit_design(timerComponent);
-        if (width <= 0.0f || fontSize <= 0.0f) return 75;
+        if (width <= 0.0f || fontSize <= 0.0f) {
+            if (outLines) *outLines = 1;
+            return 75;
+        }
 
         int n = 0;
         for (unsigned char b : caption) {
             if ((b & 0xC0) != 0x80) ++n;  // UTF-8 code points
         }
-        if (n <= 0) return 75;
+        if (n <= 0) {
+            if (outLines) *outLines = 1;
+            return 75;
+        }
 
         auto linesAt = [&](int pct) {
             const float charsPerLine = (width * 0.9f) / (fontSize * (static_cast<float>(pct) / 100.0f) * 0.56f);
@@ -1690,16 +1700,26 @@ namespace HoshimiLocal::HookMain {
         };
         static const int largePercents[] = {80, 75};
         for (int pct : largePercents) {
-            if (linesAt(pct) <= 3) return pct;
+            if (linesAt(pct) <= 3) {
+                if (outLines) *outLines = linesAt(pct);
+                return pct;
+            }
         }
         static const int mediumPercents[] = {70, 65};
         for (int pct : mediumPercents) {
-            if (linesAt(pct) <= 4) return pct;
+            if (linesAt(pct) <= 4) {
+                if (outLines) *outLines = linesAt(pct);
+                return pct;
+            }
         }
         static const int smallPercents[] = {60, 55};
         for (int pct : smallPercents) {
-            if (linesAt(pct) <= 5) return pct;
+            if (linesAt(pct) <= 5) {
+                if (outLines) *outLines = linesAt(pct);
+                return pct;
+            }
         }
+        if (outLines) *outLines = linesAt(50);
         return 50;
     }
 
@@ -1727,8 +1747,16 @@ namespace HoshimiLocal::HookMain {
 
         const auto caption = NormalizePhoneSubtitle(FixLigature(currentPhoneSubtitleText));
         if (caption.empty()) return false;
-        const int pct = PhoneSubtitleSizePercent(self, caption);
-        *ret = "<size=" + std::to_string(pct) + "%><line-height=95%>" + caption + "</line-height></size>\n" + origText;
+        int lines = 1;
+        const int pct = PhoneSubtitleSizePercent(self, caption, &lines);
+        const float timerFontSize = EnableTextAutoFit_design(self);
+        int raise = 0;
+        if (timerFontSize > 0.0f) {
+            const float blockHeight = static_cast<float>(lines) * timerFontSize * (static_cast<float>(pct) / 100.0f) * kPhoneCaptionLineSpacing;
+            raise = static_cast<int>(std::max(0.0f, (kPhoneCaptionAreaHeight - blockHeight) * 0.5f));
+        }
+        *ret = "<voffset=" + std::to_string(raise) + "><size=" + std::to_string(pct) + "%><line-height=95%>" + caption +
+               "</line-height></size></voffset>\n" + origText;
         return true;
     }
     std::string MakeLocalizedText(const std::string& origText, const std::string& transText, bool hasTrans) {
