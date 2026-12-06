@@ -2573,6 +2573,74 @@ namespace HoshimiLocal::HookMain {
         return true;
     }
 
+    // Issue #8: the incoming-call label (TelephoneManager/.../CallingMessage/Text)
+    // is a 180-wide left-aligned box sized for the JP label, and the waiting dots
+    // (CallingMessage/WaitingAnimation) sit at a fixed x, so a longer translated
+    // label runs under the dots. Centre "label + gap + dots" as one group inside
+    // CallingMessage, sized from the full label (the game types it out one
+    // character at a time, so the current text is often only a prefix).
+    constexpr float kCallingDotsGap = 16.0f;
+    constexpr float kCallingDotsHalfWidth = 52.5f;  // WaitingIcon1..3 at x=-40..40, 25 wide
+    static void* callingMessageMeasured = nullptr;
+    static float callingMessageWidth = -1.0f;
+
+    void FixPhoneCallingMessageLayout(void* textComponent, const std::string& currentText) {
+        if (loveMeasuring || !textComponent || !IsNativeObjectAlive(textComponent)) return;
+        static auto get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
+        static auto get_parent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_parent");
+        static auto get_childCount = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_childCount");
+        static auto get_child = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "GetChild", {"System.Int32"});
+        static auto set_anchoredPosition = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_anchoredPosition", {"UnityEngine.Vector2"});
+        static auto set_sizeDelta = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_sizeDelta", {"UnityEngine.Vector2"});
+        static auto getPreferred = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "GetPreferredValues",
+                                                          {"System.String", "System.Single", "System.Single"});
+        if (!get_transform || !get_parent || !get_childCount || !get_child || !set_anchoredPosition || !set_sizeDelta || !getPreferred) return;
+
+        // Classify on every call (Unity reuses components): GameObject "Text"
+        // whose parent is "CallingMessage" under TelephoneManager.
+        void* textTr = get_transform->Invoke<void*>(textComponent);
+        if (!textTr || GetUnityObjectName(textTr) != "Text") return;
+        void* callingMessage = get_parent->Invoke<void*>(textTr);
+        if (!callingMessage || GetUnityObjectName(callingMessage) != "CallingMessage") return;
+        if (GetUnityTransformPath(callingMessage).find("TelephoneManager") == std::string::npos) return;
+
+        void* dotsTr = nullptr;
+        const int count = get_childCount->Invoke<int>(callingMessage);
+        for (int i = 0; i < count; ++i) {
+            void* child = get_child->Invoke<void*>(callingMessage, i);
+            if (child && GetUnityObjectName(child) == "WaitingAnimation") { dotsTr = child; break; }
+        }
+
+        if (callingMessageMeasured != textComponent || callingMessageWidth <= 0.0f) {
+            std::string fullLabel;
+            if (!Local::GetI18n("telephone.calling", &fullLabel) || fullLabel.empty()) fullLabel = currentText;
+            if (fullLabel.empty()) return;
+            struct CallingVec2 { float x; float y; };
+            loveMeasuring = true;
+            const float w = getPreferred->Invoke<CallingVec2>(textComponent, Il2cppString::New(fullLabel), 100000.0f, 100000.0f).x;
+            loveMeasuring = false;
+            if (w <= 0.0f) return;
+            callingMessageMeasured = textComponent;
+            callingMessageWidth = w;
+        }
+
+        const float textW = callingMessageWidth;
+        const float boxW = textW + 4.0f;  // slack so the label never wraps
+        const float groupW = textW + (dotsTr ? kCallingDotsGap + 2.0f * kCallingDotsHalfWidth : 0.0f);
+        const float left = -groupW * 0.5f;
+
+        ImageDebugVector2 ap{}, sd{};
+        if (!ReadRectTransformVec2(textComponent, false, &ap) || !ReadRectTransformVec2(textComponent, true, &sd)) return;
+        set_sizeDelta->Invoke<void>(textTr, UnityResolve::UnityType::Vector2(boxW, sd.y));
+        set_anchoredPosition->Invoke<void>(textTr, UnityResolve::UnityType::Vector2(left + boxW * 0.5f, ap.y));
+        if (dotsTr) {
+            ImageDebugVector2 dap{};
+            if (ReadRectTransformVec2(dotsTr, false, &dap)) {
+                set_anchoredPosition->Invoke<void>(dotsTr, UnityResolve::UnityType::Vector2(left + textW + kCallingDotsGap + kCallingDotsHalfWidth, dap.y));
+            }
+        }
+    }
+
     DEFINE_HOOK(void, TMP_Text_PopulateTextBackingArray, (void* self, UnityResolve::UnityType::String* text, int start, int length)) {
         if (!text || loveMeasuring) {
             return TMP_Text_PopulateTextBackingArray_Orig(self, text, start, length);
@@ -2583,6 +2651,7 @@ namespace HoshimiLocal::HookMain {
 
         const std::string origText = Substring->Invoke<Il2cppString*>(text, start, length)->ToString();
         ProbeTextComponent(self, origText);
+        FixPhoneCallingMessageLayout(self, origText);
         std::string phoneSubtitleText;
         if (TryMakePhoneSubtitleTimerText(self, origText, &phoneSubtitleText)) {
             const auto newText = UnityResolve::UnityType::String::New(phoneSubtitleText);
@@ -2633,6 +2702,7 @@ namespace HoshimiLocal::HookMain {
         }
         const std::string origText = value->ToString();
         ProbeTextComponent(self, origText);
+        FixPhoneCallingMessageLayout(self, origText);
         std::string phoneSubtitleText;
         if (TryMakePhoneSubtitleTimerText(self, origText, &phoneSubtitleText)) {
             const auto newText = UnityResolve::UnityType::String::New(phoneSubtitleText);
@@ -2682,6 +2752,7 @@ namespace HoshimiLocal::HookMain {
         }
         const std::string origText = sourceText->ToString();
         ProbeTextComponent(self, origText);
+        FixPhoneCallingMessageLayout(self, origText);
         std::string phoneSubtitleText;
         if (TryMakePhoneSubtitleTimerText(self, origText, &phoneSubtitleText)) {
             const auto newText = UnityResolve::UnityType::String::New(phoneSubtitleText);
@@ -2731,6 +2802,7 @@ namespace HoshimiLocal::HookMain {
 		}
 		const std::string origText = sourceText->ToString();
         ProbeTextComponent(self, origText);
+        FixPhoneCallingMessageLayout(self, origText);
         std::string phoneSubtitleText;
         if (TryMakePhoneSubtitleTimerText(self, origText, &phoneSubtitleText)) {
             const auto newText = UnityResolve::UnityType::String::New(phoneSubtitleText);
