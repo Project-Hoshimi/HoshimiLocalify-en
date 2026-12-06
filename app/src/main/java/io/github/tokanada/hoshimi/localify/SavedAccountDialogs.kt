@@ -21,29 +21,26 @@ object SavedAccountDialogs {
         Thread(runnable, "hoshimi-saved-accounts").apply { isDaemon = true }
     }
 
+    /** Main-thread only: the picker currently on screen, so duplicate native calls are ignored. */
+    private var pickerDialog: AlertDialog? = null
+
     /** Native callback when the in-game "Enter Link Password" sheet opens. */
     fun onLinkPasswordSheetOpened() {
         mainHandler.post {
-            val activity = usableActivity() ?: return@post
+            if (pickerShowing()) return@post
+            val filesDir = usableActivity()?.filesDir ?: return@post
             executor.execute {
                 try {
-                    val filesDir = activity.filesDir
                     val profileId = activeProfileId(filesDir)
                     val accounts = SavedAccountStore.list(filesDir, profileId)
                     if (accounts.isEmpty()) return@execute
                     val serverName = serverName(filesDir, profileId)
                     mainHandler.post {
-                        if (!usable(activity)) return@post
-                        try {
-                            showPicker(activity, filesDir, profileId, serverName, accounts)
-                        }
-                        catch (t: Throwable) {
-                            Log.e(TAG, "SavedAccountDialogs: cannot build the saved logins dialog", t)
-                        }
+                        showPicker(filesDir, profileId, serverName, accounts)
                     }
                 }
                 catch (t: Throwable) {
-                    Log.e(TAG, "SavedAccountDialogs: cannot load saved logins", t)
+                    Log.e(TAG, "SavedAccountDialogs: cannot load saved logins (${t.javaClass.simpleName})")
                 }
             }
         }
@@ -53,27 +50,20 @@ object SavedAccountDialogs {
     fun onLinkPasswordMigrated(userId: String, password: String) {
         if (userId.isBlank() || password.isBlank()) return
         mainHandler.post {
-            val activity = usableActivity() ?: return@post
+            val filesDir = usableActivity()?.filesDir ?: return@post
             executor.execute {
                 try {
-                    val filesDir = activity.filesDir
                     val profileId = activeProfileId(filesDir)
                     if (SavedAccountStore.isSaved(filesDir, profileId, userId, password)) {
                         return@execute
                     }
                     val serverName = serverName(filesDir, profileId)
                     mainHandler.post {
-                        if (!usable(activity)) return@post
-                        try {
-                            showSavePrompt(activity, filesDir, profileId, userId, password, serverName)
-                        }
-                        catch (t: Throwable) {
-                            Log.e(TAG, "SavedAccountDialogs: cannot build the save-login dialog", t)
-                        }
+                        showSavePrompt(filesDir, profileId, userId, password, serverName)
                     }
                 }
                 catch (t: Throwable) {
-                    Log.e(TAG, "SavedAccountDialogs: cannot check the saved login", t)
+                    Log.e(TAG, "SavedAccountDialogs: cannot check the saved login (${t.javaClass.simpleName})")
                 }
             }
         }
@@ -82,42 +72,42 @@ object SavedAccountDialogs {
     // ---- dialogs --------------------------------------------------------------------------
 
     private fun showPicker(
-        activity: Activity,
         filesDir: File,
         profileId: String,
         serverName: String,
         accounts: List<SavedAccount>,
     ) {
-        val labels = accountLabels(accounts)
-        AlertDialog.Builder(activity)
-            .setTitle("Saved logins ($serverName)")
-            .setItems(labels) { _, which ->
-                fillCredentials(activity, filesDir, accounts[which])
-            }
-            .setNegativeButton("Type manually") { dialog, _ -> dialog.dismiss() }
-            .setNeutralButton("Delete…") { _, _ ->
-                if (!usable(activity)) return@setNeutralButton
-                try {
-                    showDeleteList(activity, filesDir, profileId, serverName, accounts)
+        if (pickerShowing()) return
+        val activity = usableActivity() ?: return
+        try {
+            pickerDialog = AlertDialog.Builder(activity)
+                .setTitle("Saved logins ($serverName)")
+                .setItems(accountLabels(accounts)) { _, which ->
+                    fillCredentials(filesDir, accounts[which])
                 }
-                catch (t: Throwable) {
-                    Log.e(TAG, "SavedAccountDialogs: cannot build the delete list", t)
+                .setNegativeButton("Type manually") { dialog, _ -> dialog.dismiss() }
+                .setNeutralButton("Delete…") { _, _ ->
+                    showDeleteList(filesDir, profileId, serverName, accounts)
                 }
-            }
-            .show()
+                .setOnDismissListener { pickerDialog = null }
+                .show()
+        }
+        catch (t: Throwable) {
+            Log.e(TAG, "SavedAccountDialogs: cannot build the saved logins dialog (${t.javaClass.simpleName})")
+        }
     }
 
-    private fun fillCredentials(activity: Activity, filesDir: File, account: SavedAccount) {
+    private fun fillCredentials(filesDir: File, account: SavedAccount) {
         executor.execute {
             val password = try {
                 SavedAccountStore.password(filesDir, account.profileId, account.userId)
             }
             catch (t: Throwable) {
-                Log.e(TAG, "SavedAccountDialogs: cannot read a saved login", t)
+                Log.e(TAG, "SavedAccountDialogs: cannot read a saved login (${t.javaClass.simpleName})")
                 null
             }
             mainHandler.post {
-                if (!usable(activity)) return@post
+                val activity = usableActivity() ?: return@post
                 if (password == null) {
                     Toast.makeText(
                         activity,
@@ -130,91 +120,112 @@ object SavedAccountDialogs {
                     HoshimiHookMain.fillLinkCredentials(account.userId, password)
                 }
                 catch (t: Throwable) {
-                    Log.e(TAG, "SavedAccountDialogs: cannot fill the link credentials", t)
+                    Log.e(TAG, "SavedAccountDialogs: cannot fill the link credentials (${t.javaClass.simpleName})")
                 }
             }
         }
     }
 
     private fun showDeleteList(
-        activity: Activity,
         filesDir: File,
         profileId: String,
         serverName: String,
         accounts: List<SavedAccount>,
     ) {
-        AlertDialog.Builder(activity)
-            .setTitle("Saved logins ($serverName)")
-            .setItems(accountLabels(accounts)) { _, which ->
-                if (!usable(activity)) return@setItems
-                try {
-                    showDeleteConfirmation(activity, filesDir, accounts[which])
+        val activity = usableActivity() ?: return
+        try {
+            AlertDialog.Builder(activity)
+                .setTitle("Saved logins ($serverName)")
+                .setItems(accountLabels(accounts)) { _, which ->
+                    showDeleteConfirmation(filesDir, accounts[which])
                 }
-                catch (t: Throwable) {
-                    Log.e(TAG, "SavedAccountDialogs: cannot build the delete confirmation", t)
-                }
-            }
-            .setNegativeButton("Cancel") { dialog, _ -> dialog.dismiss() }
-            .show()
+                .setNegativeButton("Cancel") { dialog, _ -> dialog.dismiss() }
+                .show()
+        }
+        catch (t: Throwable) {
+            Log.e(TAG, "SavedAccountDialogs: cannot build the delete list (${t.javaClass.simpleName})")
+        }
     }
 
-    private fun showDeleteConfirmation(activity: Activity, filesDir: File, account: SavedAccount) {
-        AlertDialog.Builder(activity)
-            .setMessage("Delete the saved login for User ID ${account.userId}?")
-            .setPositiveButton("Delete") { _, _ ->
-                executor.execute {
-                    try {
-                        SavedAccountStore.remove(filesDir, account.profileId, account.userId)
-                    }
-                    catch (t: Throwable) {
-                        Log.e(TAG, "SavedAccountDialogs: cannot delete a saved login", t)
-                        return@execute
-                    }
-                    mainHandler.post {
-                        if (!usable(activity)) return@post
-                        Toast.makeText(activity, "Saved login deleted", Toast.LENGTH_SHORT).show()
+    private fun showDeleteConfirmation(filesDir: File, account: SavedAccount) {
+        val activity = usableActivity() ?: return
+        try {
+            AlertDialog.Builder(activity)
+                .setMessage("Delete the saved login for User ID ${account.userId}?")
+                .setPositiveButton("Delete") { _, _ ->
+                    executor.execute {
+                        val removed = try {
+                            SavedAccountStore.remove(filesDir, account.profileId, account.userId)
+                        }
+                        catch (t: Throwable) {
+                            Log.e(TAG, "SavedAccountDialogs: cannot delete a saved login (${t.javaClass.simpleName})")
+                            false
+                        }
+                        mainHandler.post {
+                            val activity = usableActivity() ?: return@post
+                            val message = if (removed) "Saved login deleted" else "Could not delete the saved login"
+                            Toast.makeText(activity, message, Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }
-            }
-            .setNegativeButton("Cancel") { dialog, _ -> dialog.dismiss() }
-            .show()
+                .setNegativeButton("Cancel") { dialog, _ -> dialog.dismiss() }
+                .show()
+        }
+        catch (t: Throwable) {
+            Log.e(TAG, "SavedAccountDialogs: cannot build the delete confirmation (${t.javaClass.simpleName})")
+        }
     }
 
     private fun showSavePrompt(
-        activity: Activity,
         filesDir: File,
         profileId: String,
         userId: String,
         password: String,
         serverName: String,
     ) {
-        AlertDialog.Builder(activity)
-            .setTitle("Save this login?")
-            .setMessage(
-                "Save User ID $userId and its link password on this device for $serverName? " +
-                        "The password is encrypted with the Android Keystore. " +
-                        "Next time the Enter Link Password sheet opens you can pick it instead of typing."
-            )
-            .setPositiveButton("Save") { _, _ ->
-                executor.execute {
-                    try {
-                        SavedAccountStore.save(filesDir, profileId, userId, password)
-                    }
-                    catch (t: Throwable) {
-                        Log.e(TAG, "SavedAccountDialogs: cannot save the login", t)
-                        return@execute
-                    }
-                    mainHandler.post {
-                        if (!usable(activity)) return@post
-                        Toast.makeText(activity, "Login saved", Toast.LENGTH_SHORT).show()
+        val activity = usableActivity() ?: return
+        try {
+            AlertDialog.Builder(activity)
+                .setTitle("Save this login?")
+                .setMessage(
+                    "Save User ID $userId and its link password on this device for $serverName? " +
+                            "The password is encrypted with the Android Keystore. " +
+                            "Next time the Enter Link Password sheet opens you can pick it instead of typing."
+                )
+                .setPositiveButton("Save") { _, _ ->
+                    executor.execute {
+                        val saved = try {
+                            SavedAccountStore.save(filesDir, profileId, userId, password)
+                        }
+                        catch (t: Throwable) {
+                            Log.e(TAG, "SavedAccountDialogs: cannot save the login (${t.javaClass.simpleName})")
+                            false
+                        }
+                        mainHandler.post {
+                            val activity = usableActivity() ?: return@post
+                            val message = if (saved) "Login saved" else "Could not save the login"
+                            Toast.makeText(activity, message, Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }
-            }
-            .setNegativeButton("Not now") { dialog, _ -> dialog.dismiss() }
-            .show()
+                .setNegativeButton("Not now") { dialog, _ -> dialog.dismiss() }
+                .show()
+        }
+        catch (t: Throwable) {
+            Log.e(TAG, "SavedAccountDialogs: cannot build the save-login dialog (${t.javaClass.simpleName})")
+        }
     }
 
     // ---- helpers --------------------------------------------------------------------------
+
+    /** Called only on the main thread. */
+    private fun pickerShowing(): Boolean {
+        val showing = pickerDialog?.isShowing == true
+        if (showing) {
+            Log.d(TAG, "SavedAccountDialogs: saved logins picker is already showing; ignoring the request")
+        }
+        return showing
+    }
 
     private fun usableActivity(): Activity? {
         val activity = ServerSwitchOverlay.currentActivity()
@@ -223,12 +234,6 @@ object SavedAccountDialogs {
             Log.w(TAG, "SavedAccountDialogs: no usable activity for the saved logins UI")
         }
         return activity
-    }
-
-    private fun usable(activity: Activity): Boolean {
-        val usable = !activity.isFinishing && !activity.isDestroyed
-        if (!usable) Log.w(TAG, "SavedAccountDialogs: activity is gone; skipping the saved logins UI")
-        return usable
     }
 
     private fun activeProfileId(filesDir: File): String =

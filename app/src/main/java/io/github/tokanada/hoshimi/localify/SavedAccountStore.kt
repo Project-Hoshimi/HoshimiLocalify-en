@@ -57,14 +57,14 @@ object SavedAccountStore {
     }
 
     /** Adds or refreshes one login; the password is encrypted with a fresh IV each time. */
-    fun save(filesDir: File, profileId: String, userId: String, password: String) {
+    fun save(filesDir: File, profileId: String, userId: String, password: String): Boolean {
         synchronized(lock) {
             val encrypted = try {
                 encrypt(password)
             }
             catch (t: Throwable) {
-                Log.e(TAG, "SavedAccountStore: cannot encrypt a login password", t)
-                return
+                Log.e(TAG, "SavedAccountStore: cannot encrypt a login password (${t.javaClass.simpleName})")
+                return false
             }
             val entries = readEntriesLocked(filesDir)
             val index = entries.indexOfFirst {
@@ -72,7 +72,7 @@ object SavedAccountStore {
             }
             val updated = Entry(profileId, userId, encrypted.first, encrypted.second, System.currentTimeMillis())
             if (index >= 0) entries[index] = updated else entries.add(updated)
-            writeEntriesLocked(filesDir, entries)
+            return writeEntriesLocked(filesDir, entries)
         }
     }
 
@@ -84,7 +84,7 @@ object SavedAccountStore {
                 decrypt(entry.iv, entry.ciphertext) == password
             }
             catch (t: Throwable) {
-                Log.w(TAG, "SavedAccountStore: cannot decrypt a saved login for comparison", t)
+                Log.w(TAG, "SavedAccountStore: cannot decrypt a saved login for comparison (${t.javaClass.simpleName})")
                 false
             }
         }
@@ -101,7 +101,7 @@ object SavedAccountStore {
                 decrypt(entry.iv, entry.ciphertext)
             }
             catch (t: Throwable) {
-                Log.w(TAG, "SavedAccountStore: dropping an unreadable saved login", t)
+                Log.w(TAG, "SavedAccountStore: dropping an unreadable saved login (${t.javaClass.simpleName})")
                 entries.remove(entry)
                 writeEntriesLocked(filesDir, entries)
                 return null
@@ -110,14 +110,14 @@ object SavedAccountStore {
         }
     }
 
-    /** Removes one login, if present. */
-    fun remove(filesDir: File, profileId: String, userId: String) {
+    /** Removes one login, if present. True only when the change was written successfully. */
+    fun remove(filesDir: File, profileId: String, userId: String): Boolean {
         synchronized(lock) {
             val entries = readEntriesLocked(filesDir)
             val removed = entries.removeAll {
                 it.profileId == profileId && it.userId == userId
             }
-            if (removed) writeEntriesLocked(filesDir, entries)
+            return removed && writeEntriesLocked(filesDir, entries)
         }
     }
 
@@ -174,7 +174,7 @@ object SavedAccountStore {
             JSONObject(target.readText())
         }
         catch (t: Throwable) {
-            Log.w(TAG, "SavedAccountStore: cannot read saved_accounts.json; treating it as empty", t)
+            Log.w(TAG, "SavedAccountStore: cannot read saved_accounts.json; treating it as empty (${t.javaClass.simpleName})")
             return ArrayList()
         }
         if (root.optInt("version", -1) != VERSION) {
@@ -195,7 +195,7 @@ object SavedAccountStore {
                 )
             }
             catch (t: Throwable) {
-                Log.w(TAG, "SavedAccountStore: skipping a malformed saved_accounts.json entry", t)
+                Log.w(TAG, "SavedAccountStore: skipping a malformed saved_accounts.json entry (${t.javaClass.simpleName})")
                 null
             }
             if (entry != null && entry.profileId.isNotEmpty() && entry.userId.isNotEmpty()) {
@@ -205,7 +205,8 @@ object SavedAccountStore {
         return entries
     }
 
-    private fun writeEntriesLocked(filesDir: File, entries: List<Entry>) {
+    /** True only when the new file is in place. */
+    private fun writeEntriesLocked(filesDir: File, entries: List<Entry>): Boolean {
         val array = JSONArray()
         for (entry in entries) {
             array.put(
@@ -221,11 +222,13 @@ object SavedAccountStore {
             .put("version", VERSION)
             .put("entries", array)
             .toString()
-        try {
+        return try {
             writeAtomically(file(filesDir), text)
+            true
         }
         catch (t: Throwable) {
-            Log.e(TAG, "SavedAccountStore: cannot write saved_accounts.json", t)
+            Log.e(TAG, "SavedAccountStore: cannot write saved_accounts.json (${t.javaClass.simpleName})")
+            false
         }
     }
 
@@ -250,7 +253,7 @@ object SavedAccountStore {
             }
         }
         catch (t: Throwable) {
-            Log.e(TAG, "SavedAccountStore: cannot write ${target.absolutePath}", t)
+            Log.e(TAG, "SavedAccountStore: cannot write saved_accounts.json atomically (${t.javaClass.simpleName})")
             try {
                 temp.delete()
             }
