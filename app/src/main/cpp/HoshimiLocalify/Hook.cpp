@@ -1587,32 +1587,33 @@ namespace HoshimiLocal::HookMain {
     }
 
     // Pick a caption size (percent of the timer font) that keeps the caption to
-    // at most two lines (three only as a last resort) inside the timer box.
+    // at most two lines (three at a smaller size) so it fits between the
+    // portrait and the call timer.
     int PhoneSubtitleSizePercent(void* timerComponent, const std::string& caption) {
         const float width = GetTextRectWidth(timerComponent);
         const float fontSize = EnableTextAutoFit_design(timerComponent);
-        if (width <= 0.0f || fontSize <= 0.0f) return 80;
+        if (width <= 0.0f || fontSize <= 0.0f) return 60;
 
         int n = 0;
         for (unsigned char b : caption) {
             if ((b & 0xC0) != 0x80) ++n;  // UTF-8 code points
         }
-        if (n <= 0) return 80;
+        if (n <= 0) return 60;
 
         auto linesAt = [&](int pct) {
-            const float charsPerLine = width / (fontSize * (static_cast<float>(pct) / 100.0f) * 0.52f);
+            const float charsPerLine = (width * 0.9f) / (fontSize * (static_cast<float>(pct) / 100.0f) * 0.56f);
             if (charsPerLine <= 0.0f) return 9999;
             return static_cast<int>(std::ceil(static_cast<float>(n) / charsPerLine));
         };
-        static const int twoLinePercents[] = {80, 75, 70, 65};
+        static const int twoLinePercents[] = {70, 65, 60, 55};
         for (int pct : twoLinePercents) {
             if (linesAt(pct) <= 2) return pct;
         }
-        static const int threeLinePercents[] = {60, 55};
+        static const int threeLinePercents[] = {50, 45, 40};
         for (int pct : threeLinePercents) {
             if (linesAt(pct) <= 3) return pct;
         }
-        return 55;
+        return 40;
     }
 
     bool TryMakePhoneSubtitleTimerText(void* self, const std::string& origText, std::string* ret) {
@@ -1639,7 +1640,7 @@ namespace HoshimiLocal::HookMain {
         const auto caption = NormalizePhoneSubtitle(FixLigature(currentPhoneSubtitleText));
         if (caption.empty()) return false;
         const int pct = PhoneSubtitleSizePercent(self, caption);
-        *ret = "<size=" + std::to_string(pct) + "%><voffset=0.2em>" + caption + "</voffset></size>\n" + origText;
+        *ret = "<size=" + std::to_string(pct) + "%><line-height=85%>" + caption + "</line-height></size>\n" + origText;
         return true;
     }
     std::string MakeLocalizedText(const std::string& origText, const std::string& transText, bool hasTrans) {
