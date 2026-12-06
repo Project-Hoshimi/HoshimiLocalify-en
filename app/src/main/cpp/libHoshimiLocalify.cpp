@@ -7,6 +7,7 @@
 #include <jni.h>
 #include <android/log.h>
 #include <atomic>
+#include <mutex>
 #include "string"
 #include "shadowhook.h"
 #include "xdl.h"
@@ -21,6 +22,28 @@ jmethodID showToastMethodId = nullptr;
 
 // Set by HoshimiHookMain.requestClearUserData; consumed on the Unity main thread by Hook.cpp.
 std::atomic<bool> g_clearUserDataRequested{false};
+
+namespace
+{
+    // Set by HoshimiHookMain.fillLinkCredentials; consumed on the Unity main thread by Hook.cpp.
+    std::atomic<bool> g_linkFillRequested{false};
+    std::string g_linkFillUserId{};
+    std::string g_linkFillPassword{};
+    std::mutex g_linkFillMutex{};
+}
+
+// Called from Hook.cpp on the Unity main thread. Returns false when no fill is pending.
+bool TakePendingLinkFill(std::string* userId, std::string* password) {
+    if (!userId || !password) return false;
+
+    std::lock_guard<std::mutex> guard(g_linkFillMutex);
+    if (!g_linkFillRequested.exchange(false)) return false;
+    *userId = g_linkFillUserId;
+    *password = g_linkFillPassword;
+    g_linkFillUserId.clear();
+    g_linkFillPassword.clear();
+    return true;
+}
 
 bool UnityResolveProgress::startInit = false;
 UnityResolveProgress::Progress UnityResolveProgress::assembliesProgress{};
@@ -194,6 +217,47 @@ Java_io_github_tokanada_hoshimi_localify_HoshimiHookMain_requestClearUserData(JN
 }
 
 extern "C"
+JNIEXPORT void JNICALL
+Java_io_github_tokanada_hoshimi_localify_HoshimiHookMain_fillLinkCredentials(JNIEnv* env,
+                                                                            jclass clazz,
+                                                                            jstring userId,
+                                                                            jstring password) {
+    std::string userIdStr{};
+    std::string passwordStr{};
+
+    if (userId) {
+        const auto chars = env->GetStringUTFChars(userId, nullptr);
+        if (chars) {
+            userIdStr = chars;
+            env->ReleaseStringUTFChars(userId, chars);
+        }
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            return;
+        }
+    }
+
+    if (password) {
+        const auto chars = env->GetStringUTFChars(password, nullptr);
+        if (chars) {
+            passwordStr = chars;
+            env->ReleaseStringUTFChars(password, chars);
+        }
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            return;
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> guard(g_linkFillMutex);
+        g_linkFillUserId = userIdStr;
+        g_linkFillPassword = passwordStr;
+        g_linkFillRequested.store(true);
+    }
+}
+
+extern "C"
 JNIEXPORT jstring JNICALL
 Java_io_github_tokanada_hoshimi_localify_HoshimiHookMain_getGameAuthToken(JNIEnv *env, jclass clazz) {
     const std::string token = HoshimiLocal::PrivateServer::GetAuthToken();
@@ -208,6 +272,8 @@ Java_io_github_tokanada_hoshimi_localify_HoshimiHookMain_pluginCallbackLooper(JN
     HoshimiLocal::Log::ScreenRootLoop(env, clazz);
     HoshimiLocal::Log::TitleScreenLoop(env, clazz);
     HoshimiLocal::Log::ClearUserDataLoop(env, clazz);
+    HoshimiLocal::Log::LinkPasswordSheetLoop(env, clazz);
+    HoshimiLocal::Log::MigratedCredentialsLoop(env, clazz);
 
     if (UnityResolveProgress::startInit) {
         return 9;

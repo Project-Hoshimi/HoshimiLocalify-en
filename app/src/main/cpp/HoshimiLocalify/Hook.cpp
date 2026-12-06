@@ -38,6 +38,9 @@ extern std::filesystem::path hoshimiLocalPath;
 // Defined in libHoshimiLocalify.cpp; set by HoshimiHookMain.requestClearUserData.
 extern std::atomic<bool> g_clearUserDataRequested;
 
+// Defined in libHoshimiLocalify.cpp; set by HoshimiHookMain.fillLinkCredentials.
+extern bool TakePendingLinkFill(std::string* userId, std::string* password);
+
 
 #define DEFINE_HOOK(returnType, name, params)                                                      \
 	using name##_Type = returnType(*) params;                                                      \
@@ -243,6 +246,105 @@ namespace HoshimiLocal::HookMain {
                                                                                      "Object", "IsNativeObjectAlive");
         if (!IsNativeObjectAliveMtd) return false;
         return IsNativeObjectAliveMtd->Invoke<bool>(obj);
+    }
+
+    // Saved logins. Typed link credentials are captured from the request setters and only handed
+    // to Kotlin once the password login actually succeeds. Never log any of these values.
+    namespace SavedLogin {
+        std::mutex credentialMutex{};
+        std::string pendingUserId{};
+        std::string pendingPassword{};
+        std::chrono::steady_clock::time_point pendingSetAt{};
+        std::atomic<void*> linkSheetView{nullptr};
+
+        // Reads an instance field by name through the il2cpp field API (no hard-coded offsets).
+        void* ReadObjectField(void* object, const char* fieldName) {
+            if (!object) return nullptr;
+            const auto klass = Il2cppUtils::get_class_from_instance(object);
+            if (!klass) return nullptr;
+            const auto field = UnityResolve::Invoke<void*>(
+                    "il2cpp_class_get_field_from_name", klass, fieldName);
+            if (!field) return nullptr;
+            void* value = nullptr;
+            UnityResolve::Invoke<void>("il2cpp_field_get_value", object, field, &value);
+            return value;
+        }
+    }
+
+    DEFINE_HOOK(void, MigrationMigratePasswordRequest_set_UserId,
+                (void* self, Il2cppString* value, void* method)) {
+        MigrationMigratePasswordRequest_set_UserId_Orig(self, value, method);
+        if (!value) return;
+        const auto text = value->ToString();
+        std::lock_guard<std::mutex> guard(SavedLogin::credentialMutex);
+        SavedLogin::pendingUserId = text;
+        SavedLogin::pendingSetAt = std::chrono::steady_clock::now();
+    }
+
+    DEFINE_HOOK(void, MigrationMigratePasswordRequest_set_Password,
+                (void* self, Il2cppString* value, void* method)) {
+        MigrationMigratePasswordRequest_set_Password_Orig(self, value, method);
+        if (!value) return;
+        const auto text = value->ToString();
+        std::lock_guard<std::mutex> guard(SavedLogin::credentialMutex);
+        SavedLogin::pendingPassword = text;
+        SavedLogin::pendingSetAt = std::chrono::steady_clock::now();
+    }
+
+    DEFINE_HOOK(Il2cppString*, MigrationMigrateResponse_get_OnetimeToken, (void* self, void* method)) {
+        auto result = MigrationMigrateResponse_get_OnetimeToken_Orig(self, method);
+        if (!result) return result;
+        if (result->ToString().empty()) return result;
+
+        std::string userId;
+        std::string password;
+        {
+            std::lock_guard<std::mutex> guard(SavedLogin::credentialMutex);
+            if (SavedLogin::pendingUserId.empty() || SavedLogin::pendingPassword.empty()) return result;
+            if (std::chrono::steady_clock::now() - SavedLogin::pendingSetAt >
+                    std::chrono::minutes(10)) {
+                return result;
+            }
+            userId = SavedLogin::pendingUserId;
+            password = SavedLogin::pendingPassword;
+            SavedLogin::pendingUserId.clear();
+            SavedLogin::pendingPassword.clear();
+        }
+        HoshimiLocal::Log::SetMigratedCredentials(userId, password);
+        return result;
+    }
+
+    DEFINE_HOOK(void, CodeTakeOverActionSheetView_SetEvent, (void* self, void* method)) {
+        CodeTakeOverActionSheetView_SetEvent_Orig(self, method);
+        SavedLogin::linkSheetView.store(self);
+        HoshimiLocal::Log::SetLinkPasswordSheetOpened();
+    }
+
+    // Applies credentials requested by Kotlin to the open link-password sheet on the Unity main thread.
+    void ApplyPendingLinkFill() {
+        std::string userId;
+        std::string password;
+        if (!TakePendingLinkFill(&userId, &password)) return;
+
+        auto* view = SavedLogin::linkSheetView.load();
+        if (!view || !IsNativeObjectAlive(view)) {
+            HoshimiLocal::Log::Info("SavedLogin: sheet gone; fill dropped");
+            return;
+        }
+
+        static auto setText = Il2cppUtils::GetMethod("Assembly-CSharp.dll", "Solis.Common",
+                                                     "SolisInputField", "set_Text",
+                                                     {"System.String"});
+        if (!setText) return;
+
+        const auto fillField = [&](const char* fieldName, const std::string& text) {
+            auto* input = SavedLogin::ReadObjectField(view, fieldName);
+            if (!input || !IsNativeObjectAlive(input)) return;
+            setText->Invoke<void>(input, Il2cppString::New(text));
+        };
+        fillField("_userIdInputField", userId);
+        fillField("_passwordInputField", password);
+        HoshimiLocal::Log::Info("SavedLogin: filled link credentials");
     }
 
     UnityResolve::UnityType::Camera* mainCameraCache = nullptr;
@@ -464,6 +566,7 @@ namespace HoshimiLocal::HookMain {
         if (g_clearUserDataRequested.exchange(false)) {
             HoshimiLocal::Log::SetClearUserDataResult(ClearUserDataOnce());
         }
+        ApplyPendingLinkFill();
 
         if (Config::enableFreeCamera && mainCameraCache) {
             Unity_set_fieldOfView_Orig(mainCameraCache, IPCamera::baseCamera.fov);
@@ -7898,6 +8001,21 @@ namespace HoshimiLocal::HookMain {
                 "UnityEngine.Application::set_targetFrameRate(System.Int32)"));
         ADD_HOOK(EndCameraRendering, Il2cppUtils::GetMethodPointer("UnityEngine.CoreModule.dll", "UnityEngine.Rendering",
                                                                      "RenderPipeline", "EndCameraRendering"));
+
+        // Saved logins: capture typed link credentials, detect a successful password login and the
+        // sheet itself. Missing methods only warn through ADD_HOOK.
+        ADD_HOOK(MigrationMigratePasswordRequest_set_UserId, Il2cppUtils::GetMethodPointer(
+                "Assembly-CSharp.dll", "Solis.Common.Proto.Api", "MigrationMigratePasswordRequest",
+                "set_UserId", {"*"}));
+        ADD_HOOK(MigrationMigratePasswordRequest_set_Password, Il2cppUtils::GetMethodPointer(
+                "Assembly-CSharp.dll", "Solis.Common.Proto.Api", "MigrationMigratePasswordRequest",
+                "set_Password", {"*"}));
+        ADD_HOOK(MigrationMigrateResponse_get_OnetimeToken, Il2cppUtils::GetMethodPointer(
+                "Assembly-CSharp.dll", "Solis.Common.Proto.Api", "MigrationMigrateResponse",
+                "get_OnetimeToken"));
+        ADD_HOOK(CodeTakeOverActionSheetView_SetEvent, Il2cppUtils::GetMethodPointer(
+                "Assembly-CSharp.dll", "Solis.Common.Account", "CodeTakeOverActionSheetView",
+                "SetEvent"));
 
     }
     // 77 2640 5000
