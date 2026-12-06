@@ -2580,12 +2580,13 @@ namespace HoshimiLocal::HookMain {
     // CallingMessage, sized from the full label (the game types it out one
     // character at a time, so the current text is often only a prefix).
     constexpr float kCallingDotsGap = 16.0f;
-    constexpr float kCallingDotsHalfWidth = 52.5f;  // WaitingIcon1..3 at x=-40..40, 25 wide
+    constexpr float kCallingDotsHalfWidth = 52.5f;  // half of the 105-wide dot group (icons at x=-40..40, 25 wide)
     static void* callingMessageMeasured = nullptr;
     static float callingMessageWidth = -1.0f;
+    static thread_local bool callingLayoutBusy = false;
 
     void FixPhoneCallingMessageLayout(void* textComponent, const std::string& currentText) {
-        if (loveMeasuring || !textComponent || !IsNativeObjectAlive(textComponent)) return;
+        if (loveMeasuring || callingLayoutBusy || !textComponent || !IsNativeObjectAlive(textComponent)) return;
         static auto get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
         static auto get_parent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_parent");
         static auto get_childCount = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_childCount");
@@ -2611,26 +2612,39 @@ namespace HoshimiLocal::HookMain {
             if (child && GetUnityObjectName(child) == "WaitingAnimation") { dotsTr = child; break; }
         }
 
-        if (callingMessageMeasured != textComponent || callingMessageWidth <= 0.0f) {
+        // Guard the whole update: the measure and the RectTransform setters below
+        // may re-enter the TMP text hooks.
+        callingLayoutBusy = true;
+        float textW = callingMessageWidth;
+        if (callingMessageMeasured != textComponent || textW <= 0.0f) {
+            // Only the full translated label may be cached; without it, fall back
+            // to the current (possibly partial) text and re-measure every time.
             std::string fullLabel;
-            if (!Local::GetI18n("telephone.calling", &fullLabel) || fullLabel.empty()) fullLabel = currentText;
-            if (fullLabel.empty()) return;
+            const bool haveFull = Local::GetI18n("telephone.calling", &fullLabel) && !fullLabel.empty();
+            if (!haveFull) fullLabel = currentText;
             struct CallingVec2 { float x; float y; };
-            loveMeasuring = true;
-            const float w = getPreferred->Invoke<CallingVec2>(textComponent, Il2cppString::New(fullLabel), 100000.0f, 100000.0f).x;
-            loveMeasuring = false;
-            if (w <= 0.0f) return;
-            callingMessageMeasured = textComponent;
-            callingMessageWidth = w;
+            textW = 0.0f;
+            if (!fullLabel.empty()) {
+                loveMeasuring = true;
+                textW = getPreferred->Invoke<CallingVec2>(textComponent, Il2cppString::New(fullLabel), 100000.0f, 100000.0f).x;
+                loveMeasuring = false;
+            }
+            if (textW <= 0.0f) { callingLayoutBusy = false; return; }
+            if (haveFull) {
+                callingMessageMeasured = textComponent;
+                callingMessageWidth = textW;
+            }
         }
 
-        const float textW = callingMessageWidth;
         const float boxW = textW + 4.0f;  // slack so the label never wraps
         const float groupW = textW + (dotsTr ? kCallingDotsGap + 2.0f * kCallingDotsHalfWidth : 0.0f);
         const float left = -groupW * 0.5f;
 
         ImageDebugVector2 ap{}, sd{};
-        if (!ReadRectTransformVec2(textComponent, false, &ap) || !ReadRectTransformVec2(textComponent, true, &sd)) return;
+        if (!ReadRectTransformVec2(textComponent, false, &ap) || !ReadRectTransformVec2(textComponent, true, &sd)) {
+            callingLayoutBusy = false;
+            return;
+        }
         set_sizeDelta->Invoke<void>(textTr, UnityResolve::UnityType::Vector2(boxW, sd.y));
         set_anchoredPosition->Invoke<void>(textTr, UnityResolve::UnityType::Vector2(left + boxW * 0.5f, ap.y));
         if (dotsTr) {
@@ -2639,6 +2653,7 @@ namespace HoshimiLocal::HookMain {
                 set_anchoredPosition->Invoke<void>(dotsTr, UnityResolve::UnityType::Vector2(left + textW + kCallingDotsGap + kCallingDotsHalfWidth, dap.y));
             }
         }
+        callingLayoutBusy = false;
     }
 
     DEFINE_HOOK(void, TMP_Text_PopulateTextBackingArray, (void* self, UnityResolve::UnityType::String* text, int start, int length)) {
