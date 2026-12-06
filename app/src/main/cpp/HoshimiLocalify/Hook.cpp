@@ -1516,6 +1516,12 @@ namespace HoshimiLocal::HookMain {
     constexpr float kPhoneCaptionAreaHeight = 380.0f;
     // Caption line spacing as a multiple of the caption font size (measured on device at line-height 95%).
     constexpr float kPhoneCaptionLineSpacing = 1.24f;
+    // Space kept free above and below the caption block (canvas px).
+    constexpr float kPhoneCaptionPadding = 24.0f;
+    // Average glyph advance as a fraction of the font size (measured on device ~0.51; slightly conservative).
+    constexpr float kPhoneCaptionCharWidth = 0.52f;
+    constexpr int kPhoneCaptionMaxPercent = 100;
+    constexpr int kPhoneCaptionMinPercent = 40;
 
     struct PhoneShiftedTransform {
         void* transform;
@@ -1673,9 +1679,8 @@ namespace HoshimiLocal::HookMain {
         return out;
     }
 
-    // Pick a caption size (percent of the timer font). The portrait and caller
-    // name are moved up during captioned calls, so the caption has room for
-    // three to five lines above the timer; prefer the largest size that fits.
+    // Pick a caption size (percent of the timer font): the largest size whose
+    // wrapped block still fits kPhoneCaptionAreaHeight minus padding.
     int PhoneSubtitleSizePercent(void* timerComponent, const std::string& caption, int* outLines) {
         const float width = GetTextRectWidth(timerComponent);
         const float fontSize = EnableTextAutoFit_design(timerComponent);
@@ -1684,43 +1689,68 @@ namespace HoshimiLocal::HookMain {
             return 75;
         }
 
-        int n = 0;
-        for (unsigned char b : caption) {
-            if ((b & 0xC0) != 0x80) ++n;  // UTF-8 code points
+        struct CaptionWord {
+            int cps = 0;
+            bool forcedBreak = false;  // a '\n' directly precedes this word
+        };
+        std::vector<CaptionWord> words;
+        int cps = 0;
+        bool pendingBreak = false;
+        for (char c : caption) {
+            if (c == ' ' || c == '\n') {
+                if (cps > 0) {
+                    words.push_back(CaptionWord{cps, pendingBreak});
+                    cps = 0;
+                    pendingBreak = false;
+                }
+                if (c == '\n') pendingBreak = true;
+                continue;
+            }
+            if ((static_cast<unsigned char>(c) & 0xC0) != 0x80) ++cps;  // UTF-8 code points
         }
-        if (n <= 0) {
+        if (cps > 0) words.push_back(CaptionWord{cps, pendingBreak});
+        if (words.empty()) {
             if (outLines) *outLines = 1;
             return 75;
         }
 
         auto linesAt = [&](int pct) {
-            const float charsPerLine = (width * 0.9f) / (fontSize * (static_cast<float>(pct) / 100.0f) * 0.56f);
-            if (charsPerLine <= 0.0f) return 9999;
-            return static_cast<int>(std::ceil(static_cast<float>(n) / charsPerLine));
+            const float charW = fontSize * (static_cast<float>(pct) / 100.0f) * kPhoneCaptionCharWidth;
+            const float wrapW = width * 0.97f;
+            int lines = 1;
+            float lineW = 0.0f;
+            for (size_t i = 0; i < words.size(); ++i) {
+                if (i > 0 && words[i].forcedBreak) {
+                    ++lines;
+                    lineW = 0.0f;
+                }
+                const float wordW = static_cast<float>(words[i].cps) * charW;
+                if (lineW > 0.0f && lineW + charW + wordW > wrapW) {
+                    ++lines;
+                    lineW = 0.0f;
+                }
+                if (lineW == 0.0f && wordW > wrapW) {
+                    lines += static_cast<int>(std::ceil(wordW / wrapW)) - 1;
+                    lineW = std::fmod(wordW, wrapW);
+                } else {
+                    lineW += (lineW > 0.0f ? charW : 0.0f) + wordW;
+                }
+            }
+            return lines;
         };
-        static const int largePercents[] = {80, 75};
-        for (int pct : largePercents) {
-            if (linesAt(pct) <= 3) {
-                if (outLines) *outLines = linesAt(pct);
+
+        const float maxBlock = kPhoneCaptionAreaHeight - 2.0f * kPhoneCaptionPadding;
+        for (int pct = kPhoneCaptionMaxPercent; pct >= kPhoneCaptionMinPercent; pct -= 5) {
+            const int lines = linesAt(pct);
+            const float block = static_cast<float>(lines) * fontSize *
+                                (static_cast<float>(pct) / 100.0f) * kPhoneCaptionLineSpacing;
+            if (block <= maxBlock) {
+                if (outLines) *outLines = lines;
                 return pct;
             }
         }
-        static const int mediumPercents[] = {70, 65};
-        for (int pct : mediumPercents) {
-            if (linesAt(pct) <= 4) {
-                if (outLines) *outLines = linesAt(pct);
-                return pct;
-            }
-        }
-        static const int smallPercents[] = {60, 55};
-        for (int pct : smallPercents) {
-            if (linesAt(pct) <= 5) {
-                if (outLines) *outLines = linesAt(pct);
-                return pct;
-            }
-        }
-        if (outLines) *outLines = linesAt(50);
-        return 50;
+        if (outLines) *outLines = linesAt(kPhoneCaptionMinPercent);
+        return kPhoneCaptionMinPercent;
     }
 
     bool TryMakePhoneSubtitleTimerText(void* self, const std::string& origText, std::string* ret) {
