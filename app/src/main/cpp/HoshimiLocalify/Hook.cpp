@@ -30,6 +30,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 
 std::unordered_set<void*> hookedStubs{};
@@ -255,7 +256,10 @@ namespace HoshimiLocal::HookMain {
         std::string pendingUserId{};
         std::string pendingPassword{};
         std::chrono::steady_clock::time_point pendingSetAt{};
-        std::atomic<void*> linkSheetView{nullptr};
+        // Weak il2cpp GC handle (il2cpp_gchandle_new_weakref) to the open link-password sheet. A raw
+        // managed pointer is not rooted and can be freed by the GC before a queued Kotlin fill runs;
+        // a weak handle stays valid to query and goes null once the object is gone. 0 = no sheet.
+        std::atomic<uint32_t> linkSheetHandle{0};
 
         // Reads an instance field by name through the il2cpp field API (no hard-coded offsets).
         void* ReadObjectField(void* object, const char* fieldName) {
@@ -273,7 +277,9 @@ namespace HoshimiLocal::HookMain {
 
     DEFINE_HOOK(void, MigrationMigratePasswordRequest_set_UserId,
                 (void* self, Il2cppString* value, void* method)) {
-        MigrationMigratePasswordRequest_set_UserId_Orig(self, value, method);
+        if (MigrationMigratePasswordRequest_set_UserId_Orig) {
+            MigrationMigratePasswordRequest_set_UserId_Orig(self, value, method);
+        }
         if (!value) return;
         const auto text = value->ToString();
         std::lock_guard<std::mutex> guard(SavedLogin::credentialMutex);
@@ -283,7 +289,9 @@ namespace HoshimiLocal::HookMain {
 
     DEFINE_HOOK(void, MigrationMigratePasswordRequest_set_Password,
                 (void* self, Il2cppString* value, void* method)) {
-        MigrationMigratePasswordRequest_set_Password_Orig(self, value, method);
+        if (MigrationMigratePasswordRequest_set_Password_Orig) {
+            MigrationMigratePasswordRequest_set_Password_Orig(self, value, method);
+        }
         if (!value) return;
         const auto text = value->ToString();
         std::lock_guard<std::mutex> guard(SavedLogin::credentialMutex);
@@ -292,6 +300,7 @@ namespace HoshimiLocal::HookMain {
     }
 
     DEFINE_HOOK(Il2cppString*, MigrationMigrateResponse_get_OnetimeToken, (void* self, void* method)) {
+        if (!MigrationMigrateResponse_get_OnetimeToken_Orig) return nullptr;
         auto result = MigrationMigrateResponse_get_OnetimeToken_Orig(self, method);
         if (!result) return result;
         if (result->ToString().empty()) return result;
@@ -303,6 +312,9 @@ namespace HoshimiLocal::HookMain {
             if (SavedLogin::pendingUserId.empty() || SavedLogin::pendingPassword.empty()) return result;
             if (std::chrono::steady_clock::now() - SavedLogin::pendingSetAt >
                     std::chrono::minutes(10)) {
+                // Stale pair: drop it instead of keeping credentials in memory.
+                SavedLogin::pendingUserId.clear();
+                SavedLogin::pendingPassword.clear();
                 return result;
             }
             userId = SavedLogin::pendingUserId;
@@ -315,9 +327,17 @@ namespace HoshimiLocal::HookMain {
     }
 
     DEFINE_HOOK(void, CodeTakeOverActionSheetView_SetEvent, (void* self, void* method)) {
-        CodeTakeOverActionSheetView_SetEvent_Orig(self, method);
-        SavedLogin::linkSheetView.store(self);
-        HoshimiLocal::Log::SetLinkPasswordSheetOpened();
+        if (CodeTakeOverActionSheetView_SetEvent_Orig) {
+            CodeTakeOverActionSheetView_SetEvent_Orig(self, method);
+        }
+        if (!self) return;
+        const auto handle = UnityResolve::Invoke<uint32_t, void*, bool>(
+                "il2cpp_gchandle_new_weakref", self, false);
+        const auto oldHandle = SavedLogin::linkSheetHandle.exchange(handle);
+        if (oldHandle) {
+            UnityResolve::Invoke<void, uint32_t>("il2cpp_gchandle_free", oldHandle);
+        }
+        if (handle) HoshimiLocal::Log::SetLinkPasswordSheetOpened();
     }
 
     // Applies credentials requested by Kotlin to the open link-password sheet on the Unity main thread.
@@ -326,9 +346,17 @@ namespace HoshimiLocal::HookMain {
         std::string password;
         if (!TakePendingLinkFill(&userId, &password)) return;
 
-        auto* view = SavedLogin::linkSheetView.load();
+        const auto handle = SavedLogin::linkSheetHandle.load();
+        void* view = handle
+                ? UnityResolve::Invoke<void*, uint32_t>("il2cpp_gchandle_get_target", handle)
+                : nullptr;
         if (!view || !IsNativeObjectAlive(view)) {
             HoshimiLocal::Log::Info("SavedLogin: sheet gone; fill dropped");
+            uint32_t expected = handle;
+            if (expected &&
+                    SavedLogin::linkSheetHandle.compare_exchange_strong(expected, 0)) {
+                UnityResolve::Invoke<void, uint32_t>("il2cpp_gchandle_free", expected);
+            }
             return;
         }
 
