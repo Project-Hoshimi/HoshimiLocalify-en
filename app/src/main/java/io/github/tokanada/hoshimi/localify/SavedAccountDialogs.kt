@@ -86,7 +86,8 @@ object SavedAccountDialogs {
                     fillCredentials(filesDir, accounts[which])
                 }
                 .setNegativeButton("Type manually") { dialog, _ -> dialog.dismiss() }
-                .setNeutralButton("Delete…") { _, _ ->
+                .setNeutralButton("Delete…") { dialog, _ ->
+                    dialog.dismiss()
                     showDeleteList(filesDir, profileId, serverName, accounts)
                 }
                 .setOnDismissListener { pickerDialog = null }
@@ -99,7 +100,7 @@ object SavedAccountDialogs {
 
     private fun fillCredentials(filesDir: File, account: SavedAccount) {
         executor.execute {
-            val password = try {
+            val result = try {
                 SavedAccountStore.password(filesDir, account.profileId, account.userId)
             }
             catch (t: Throwable) {
@@ -108,19 +109,21 @@ object SavedAccountDialogs {
             }
             mainHandler.post {
                 val activity = usableActivity() ?: return@post
-                if (password == null) {
-                    Toast.makeText(
-                        activity,
-                        "Saved login could not be read and was removed",
-                        Toast.LENGTH_LONG
-                    ).show()
-                    return@post
-                }
-                try {
-                    HoshimiHookMain.fillLinkCredentials(account.userId, password)
-                }
-                catch (t: Throwable) {
-                    Log.e(TAG, "SavedAccountDialogs: cannot fill the link credentials (${t.javaClass.simpleName})")
+                when (result) {
+                    is SavedAccountStore.PasswordResult.Found ->
+                        try {
+                            HoshimiHookMain.fillLinkCredentials(account.userId, result.password)
+                        }
+                        catch (t: Throwable) {
+                            Log.e(TAG, "SavedAccountDialogs: cannot fill the link credentials (${t.javaClass.simpleName})")
+                        }
+                    SavedAccountStore.PasswordResult.Missing ->
+                        Toast.makeText(activity, "Saved login not found", Toast.LENGTH_LONG).show()
+                    SavedAccountStore.PasswordResult.Removed ->
+                        Toast.makeText(activity, "Saved login could not be read and was removed", Toast.LENGTH_LONG).show()
+                    SavedAccountStore.PasswordResult.Unreadable,
+                    null ->
+                        Toast.makeText(activity, "Saved login could not be read", Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -220,7 +223,16 @@ object SavedAccountDialogs {
 
     /** Called only on the main thread. */
     private fun pickerShowing(): Boolean {
-        val showing = pickerDialog?.isShowing == true
+        val dialog = pickerDialog ?: return false
+        // Validate the owning activity before the dedupe check so a picker tied to a dead
+        // activity never suppresses a fresh request.
+        val owner = dialog.context as? Activity
+        val ownerGone = owner?.isFinishing == true || owner?.isDestroyed == true
+        if (ownerGone || usableActivity() == null) {
+            pickerDialog = null
+            return false
+        }
+        val showing = dialog.isShowing
         if (showing) {
             Log.d(TAG, "SavedAccountDialogs: saved logins picker is already showing; ignoring the request")
         }
