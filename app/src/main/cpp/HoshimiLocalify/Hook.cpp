@@ -27,6 +27,7 @@
 #include <chrono>
 #include <nlohmann/json.hpp>
 #include <atomic>
+#include <cmath>
 
 std::unordered_set<void*> hookedStubs{};
 extern std::filesystem::path hoshimiLocalPath;
@@ -1495,19 +1496,65 @@ namespace HoshimiLocal::HookMain {
         Log::InfoFmt("[TextProbe] class=%s path=%s text=%.60s", cls.c_str(), path.c_str(), text.c_str());
     }
 
+    float GetTextRectWidth(void* textComponent);
+    float EnableTextAutoFit_design(void* textComponent);
+
     void ApplyPhoneSubtitleTimerLayout(void* textComponent) {
         if (!textComponent || !IsNativeObjectAlive(textComponent)) return;
-        static std::unordered_set<void*> styledTimers{};
-        if (styledTimers.contains(textComponent)) return;
 
-        static auto set_alignment = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_alignment", {"TMPro.TextAlignmentOptions"});
-        static auto set_richText = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_richText", {"System.Boolean"});
-        if (set_alignment) {
-            // Bottom Center keeps the original MM:SS line pinned while subtitle lines grow upward.
-            set_alignment->Invoke<void>(textComponent, 1026);
+        // Never re-enter while invoking TMP/RectTransform setters: setting the
+        // rect size can trigger further text/layout updates (see TryApplyLiveHudGeometry).
+        static thread_local bool busy = false;
+        if (busy) return;
+        busy = true;
+
+        static std::unordered_set<void*> styledTimers{};
+        const bool firstStyle = styledTimers.insert(textComponent).second;
+        if (firstStyle) {
+            static auto set_alignment = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_alignment", {"TMPro.TextAlignmentOptions"});
+            static auto set_richText = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_richText", {"System.Boolean"});
+            static auto set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+            if (set_alignment) {
+                // Bottom Center keeps the original MM:SS line pinned while subtitle lines grow upward.
+                set_alignment->Invoke<void>(textComponent, 1026);
+            }
+            if (set_richText) set_richText->Invoke<void>(textComponent, true);
+            if (set_enableWordWrapping) set_enableWordWrapping->Invoke<void>(textComponent, true);
         }
-        if (set_richText) set_richText->Invoke<void>(textComponent, true);
-        styledTimers.emplace(textComponent);
+
+        // Widen the TalkTime box so captions wrap instead of running off both
+        // screen edges. Re-applied on every call because the game may reset the rect.
+        static auto get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
+        static auto get_parent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_parent");
+        static auto rectTransform_get_rect = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_rect");
+        static auto set_sizeDelta = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_sizeDelta", {"UnityEngine.Vector2"});
+
+        float parentWidth = -1.0f;
+        if (get_transform && get_parent && rectTransform_get_rect) {
+            void* tr = get_transform->Invoke<void*>(textComponent);
+            void* parentTr = tr ? get_parent->Invoke<void*>(tr) : nullptr;
+            void* parentRect = parentTr ? rectTransform_get_rect->Invoke<void*>(parentTr) : nullptr;
+            if (parentRect) {
+                parentWidth = *reinterpret_cast<float*>(reinterpret_cast<uintptr_t>(parentRect) + 0x8);
+            }
+        }
+        const float targetWidth = parentWidth > 0.0f ? parentWidth * 0.88f : 900.0f;
+
+        const float curWidth = GetTextRectWidth(textComponent);
+        ImageDebugVector2 sz{};
+        if (curWidth > 0.0f && curWidth + 1.0f < targetWidth &&
+            ReadRectTransformVec2(textComponent, true, &sz) && get_transform && set_sizeDelta) {
+            void* tr = get_transform->Invoke<void*>(textComponent);
+            // Adding the difference works for both centered and stretched anchors.
+            if (tr) set_sizeDelta->Invoke<void>(tr, UnityResolve::UnityType::Vector2(sz.x + (targetWidth - curWidth), sz.y));
+        }
+
+        if (firstStyle) {
+            Log::InfoFmt("[PhoneSubtitle] timer layout parentW=%.1f curW=%.1f targetW=%.1f",
+                         parentWidth, curWidth, targetWidth);
+        }
+
+        busy = false;
     }
     bool IsPhoneCallTimerText(const std::string& text) {
         return text.length() == 5 &&
@@ -1517,6 +1564,57 @@ namespace HoshimiLocal::HookMain {
                std::isdigit(static_cast<unsigned char>(text[3])) &&
                std::isdigit(static_cast<unsigned char>(text[4]));
     }
+    // Caption data contains hard "\n" breaks from the Japanese layout; flatten
+    // them into single spaces so the caption wraps by width instead of growing
+    // upward into the portrait above the call timer.
+    std::string NormalizePhoneSubtitle(const std::string& text) {
+        std::string out;
+        out.reserve(text.size());
+        bool lastWasSpace = true;  // also trims leading spaces
+        for (char c : text) {
+            if (c == '\r') continue;
+            const char ch = (c == '\n') ? ' ' : c;
+            if (ch == ' ') {
+                if (lastWasSpace) continue;
+                lastWasSpace = true;
+            } else {
+                lastWasSpace = false;
+            }
+            out.push_back(ch);
+        }
+        while (!out.empty() && out.back() == ' ') out.pop_back();
+        return out;
+    }
+
+    // Pick a caption size (percent of the timer font) that keeps the caption to
+    // at most two lines (three only as a last resort) inside the timer box.
+    int PhoneSubtitleSizePercent(void* timerComponent, const std::string& caption) {
+        const float width = GetTextRectWidth(timerComponent);
+        const float fontSize = EnableTextAutoFit_design(timerComponent);
+        if (width <= 0.0f || fontSize <= 0.0f) return 80;
+
+        int n = 0;
+        for (unsigned char b : caption) {
+            if ((b & 0xC0) != 0x80) ++n;  // UTF-8 code points
+        }
+        if (n <= 0) return 80;
+
+        auto linesAt = [&](int pct) {
+            const float charsPerLine = width / (fontSize * (static_cast<float>(pct) / 100.0f) * 0.52f);
+            if (charsPerLine <= 0.0f) return 9999;
+            return static_cast<int>(std::ceil(static_cast<float>(n) / charsPerLine));
+        };
+        static const int twoLinePercents[] = {80, 75, 70, 65};
+        for (int pct : twoLinePercents) {
+            if (linesAt(pct) <= 2) return pct;
+        }
+        static const int threeLinePercents[] = {60, 55};
+        for (int pct : threeLinePercents) {
+            if (linesAt(pct) <= 3) return pct;
+        }
+        return 55;
+    }
+
     bool TryMakePhoneSubtitleTimerText(void* self, const std::string& origText, std::string* ret) {
         if (!Config::usePhoneSubtitles) return false;
         if (!ret || currentPhoneSubtitleText.empty()) return false;
@@ -1538,11 +1636,10 @@ namespace HoshimiLocal::HookMain {
         }
         if (!isPhoneTalkTime) return false;
 
-        const auto localizedSubtitle = FixLigature(currentPhoneSubtitleText);
-        const bool singleLineSubtitle = localizedSubtitle.find('\n') == std::string::npos;
-        *ret = singleLineSubtitle
-            ? "<size=85%><voffset=0.45em>" + localizedSubtitle + "</voffset></size>\n" + origText
-            : "<size=85%>" + localizedSubtitle + "</size>\n" + origText;
+        const auto caption = NormalizePhoneSubtitle(FixLigature(currentPhoneSubtitleText));
+        if (caption.empty()) return false;
+        const int pct = PhoneSubtitleSizePercent(self, caption);
+        *ret = "<size=" + std::to_string(pct) + "%><voffset=0.2em>" + caption + "</voffset></size>\n" + origText;
         return true;
     }
     std::string MakeLocalizedText(const std::string& origText, const std::string& transText, bool hasTrans) {
