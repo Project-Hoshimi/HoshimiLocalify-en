@@ -1195,6 +1195,16 @@ namespace HoshimiLocal::HookMain {
     std::string currentPhoneSubtitleText{};
     void* phoneSubtitleTimerOwner = nullptr;
     void ClearPhoneSubtitle();
+    void SetPhoneCallLayoutShift(void* timerComponent, bool shifted);
+
+    struct ActivePhoneSubtitleState {
+        bool active = false;
+        void* source = nullptr;
+        std::string clipName{};
+        float startTime = 0.0f;
+        float clipLength = 0.0f;
+        int currentIndex = -1;
+    } activePhoneSubtitle{};
 
     std::string GetUnityTransformPath(void* transform, int maxDepth = 12) {
         if (!transform) return "<no transform>";
@@ -1499,6 +1509,77 @@ namespace HoshimiLocal::HookMain {
     float GetTextRectWidth(void* textComponent);
     float EnableTextAutoFit_design(void* textComponent);
 
+    // During a captioned call we move the portrait and the caller name up so the
+    // caption has room above the call timer.
+    constexpr float kPhoneCallLayoutShiftY = 220.0f;
+
+    struct PhoneShiftedTransform {
+        void* transform;
+        float x;
+        float y;
+    };
+
+    std::vector<PhoneShiftedTransform> phoneShiftedTransforms{};
+
+    void SetPhoneCallLayoutShift(void* timerComponent, bool shifted) {
+        static auto set_anchoredPosition = Il2cppUtils::GetMethod(
+            "UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_anchoredPosition", {"UnityEngine.Vector2"});
+
+        if (shifted) {
+            if (phoneShiftedTransforms.empty() && timerComponent && IsNativeObjectAlive(timerComponent)) {
+                static auto get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
+                static auto get_parent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_parent");
+                static auto get_childCount = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_childCount");
+                static auto get_child = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "GetChild", {"System.Int32"});
+
+                void* tr = get_transform ? get_transform->Invoke<void*>(timerComponent) : nullptr;
+                void* anchor = (tr && get_parent) ? get_parent->Invoke<void*>(tr) : nullptr;
+                if (anchor && get_childCount && get_child) {
+                    auto findChild = [&](void* parent, const char* name) -> void* {
+                        const int count = get_childCount->Invoke<int>(parent);
+                        for (int i = 0; i < count; ++i) {
+                            void* child = get_child->Invoke<void*>(parent, i);
+                            if (child && GetUnityObjectName(child) == name) return child;
+                        }
+                        return nullptr;
+                    };
+                    auto addShifted = [](void* child) {
+                        if (!child) return;
+                        ImageDebugVector2 cur{};
+                        if (!ReadRectTransformVec2(child, false, &cur)) return;
+                        phoneShiftedTransforms.push_back(PhoneShiftedTransform{child, cur.x, cur.y});
+                    };
+
+                    addShifted(findChild(anchor, "CharacterName"));
+                    addShifted(findChild(anchor, "CharacterIcon"));
+                    if (void* backgroundGroup = findChild(anchor, "BackGroundGroup")) {
+                        addShifted(findChild(backgroundGroup, "Ripple"));
+                        addShifted(findChild(backgroundGroup, "DotCircles"));
+                    }
+                }
+            }
+
+            if (set_anchoredPosition) {
+                for (const auto& entry : phoneShiftedTransforms) {
+                    if (entry.transform && IsNativeObjectAlive(entry.transform)) {
+                        set_anchoredPosition->Invoke<void>(
+                            entry.transform, UnityResolve::UnityType::Vector2(entry.x, entry.y + kPhoneCallLayoutShiftY));
+                    }
+                }
+            }
+        } else {
+            if (set_anchoredPosition) {
+                for (const auto& entry : phoneShiftedTransforms) {
+                    if (entry.transform && IsNativeObjectAlive(entry.transform)) {
+                        set_anchoredPosition->Invoke<void>(
+                            entry.transform, UnityResolve::UnityType::Vector2(entry.x, entry.y));
+                    }
+                }
+            }
+            phoneShiftedTransforms.clear();
+        }
+    }
+
     void ApplyPhoneSubtitleTimerLayout(void* textComponent) {
         if (!textComponent || !IsNativeObjectAlive(textComponent)) return;
 
@@ -1554,6 +1635,8 @@ namespace HoshimiLocal::HookMain {
                          parentWidth, curWidth, targetWidth);
         }
 
+        SetPhoneCallLayoutShift(textComponent, true);
+
         busy = false;
     }
     bool IsPhoneCallTimerText(const std::string& text) {
@@ -1586,39 +1669,43 @@ namespace HoshimiLocal::HookMain {
         return out;
     }
 
-    // Pick a caption size (percent of the timer font) that keeps the caption to
-    // at most two lines (three at a smaller size) so it fits between the
-    // portrait and the call timer.
+    // Pick a caption size (percent of the timer font). The portrait and caller
+    // name are moved up during captioned calls, so the caption has room for
+    // three to five lines above the timer; prefer the largest size that fits.
     int PhoneSubtitleSizePercent(void* timerComponent, const std::string& caption) {
         const float width = GetTextRectWidth(timerComponent);
         const float fontSize = EnableTextAutoFit_design(timerComponent);
-        if (width <= 0.0f || fontSize <= 0.0f) return 60;
+        if (width <= 0.0f || fontSize <= 0.0f) return 75;
 
         int n = 0;
         for (unsigned char b : caption) {
             if ((b & 0xC0) != 0x80) ++n;  // UTF-8 code points
         }
-        if (n <= 0) return 60;
+        if (n <= 0) return 75;
 
         auto linesAt = [&](int pct) {
             const float charsPerLine = (width * 0.9f) / (fontSize * (static_cast<float>(pct) / 100.0f) * 0.56f);
             if (charsPerLine <= 0.0f) return 9999;
             return static_cast<int>(std::ceil(static_cast<float>(n) / charsPerLine));
         };
-        static const int twoLinePercents[] = {70, 65, 60, 55};
-        for (int pct : twoLinePercents) {
-            if (linesAt(pct) <= 2) return pct;
-        }
-        static const int threeLinePercents[] = {50, 45, 40};
-        for (int pct : threeLinePercents) {
+        static const int largePercents[] = {80, 75};
+        for (int pct : largePercents) {
             if (linesAt(pct) <= 3) return pct;
         }
-        return 40;
+        static const int mediumPercents[] = {70, 65};
+        for (int pct : mediumPercents) {
+            if (linesAt(pct) <= 4) return pct;
+        }
+        static const int smallPercents[] = {60, 55};
+        for (int pct : smallPercents) {
+            if (linesAt(pct) <= 5) return pct;
+        }
+        return 50;
     }
 
     bool TryMakePhoneSubtitleTimerText(void* self, const std::string& origText, std::string* ret) {
         if (!Config::usePhoneSubtitles) return false;
-        if (!ret || currentPhoneSubtitleText.empty()) return false;
+        if (!ret || !activePhoneSubtitle.active) return false;
         if (!IsPhoneCallTimerText(origText)) return false;
 
         const auto componentPath = GetUnityComponentPath(self);
@@ -1636,11 +1723,12 @@ namespace HoshimiLocal::HookMain {
                           isPhoneTalkTime ? 1 : 0);
         }
         if (!isPhoneTalkTime) return false;
+        if (currentPhoneSubtitleText.empty()) return false;
 
         const auto caption = NormalizePhoneSubtitle(FixLigature(currentPhoneSubtitleText));
         if (caption.empty()) return false;
         const int pct = PhoneSubtitleSizePercent(self, caption);
-        *ret = "<size=" + std::to_string(pct) + "%><line-height=85%>" + caption + "</line-height></size>\n" + origText;
+        *ret = "<size=" + std::to_string(pct) + "%><line-height=95%>" + caption + "</line-height></size>\n" + origText;
         return true;
     }
     std::string MakeLocalizedText(const std::string& origText, const std::string& transText, bool hasTrans) {
@@ -2948,15 +3036,6 @@ namespace HoshimiLocal::HookMain {
     std::unordered_map<std::string, std::vector<PhoneSubtitleLine>> phoneSubtitles{};
     bool phoneSubtitlesLoaded = false;
 
-    struct ActivePhoneSubtitleState {
-        bool active = false;
-        void* source = nullptr;
-        std::string clipName{};
-        float startTime = 0.0f;
-        float clipLength = 0.0f;
-        int currentIndex = -1;
-    } activePhoneSubtitle{};
-
     void* subtitleCanvasObject = nullptr;
     void* subtitleTextObject = nullptr;
     void* subtitleTextComponent = nullptr;
@@ -3138,6 +3217,7 @@ namespace HoshimiLocal::HookMain {
     }
 
     void ClearPhoneSubtitle() {
+        SetPhoneCallLayoutShift(nullptr, false);
         activePhoneSubtitle.active = false;
         activePhoneSubtitle.currentIndex = -1;
         currentPhoneSubtitleText.clear();
