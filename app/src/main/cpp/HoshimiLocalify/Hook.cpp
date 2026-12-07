@@ -1802,12 +1802,205 @@ namespace HoshimiLocal::HookMain {
         Log::SetScreenRoot(root);
     }
 
+    // Issue #22: deck builder Equipment photo stat names (DeckSupportPhotoListCell AbilityName) autosize with fontSizeMax 16, far smaller than their values. Raise the cap; autosize still shrinks long names to fit the 240-wide rect.
+    void FitDeckSupportPhotoAbilityName(void* textComponent) {
+        if (!textComponent) return;
+        auto klass = Il2cppUtils::get_class_from_instance(textComponent);
+        if (!klass || !klass->name ||
+            (strcmp(klass->name, "SolisText") != 0 && strcmp(klass->name, "TextMeshProUGUI") != 0)) return;
+        if (GetUnityObjectName(textComponent) != "AbilityName") return;
+        const std::string path = GetUnityComponentPath(textComponent);
+        if (path.find("DeckSupportPhotoListCell") == std::string::npos ||
+            path.find("/Abilities/") == std::string::npos) return;
+
+        constexpr float kDeckSupportPhotoNameMax = 26.0f;
+
+        static auto get_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSizeMax");
+        static auto set_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMax", {"System.Single"});
+        static auto set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+        static auto set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
+        if (!get_fontSizeMax || !set_fontSizeMax || !set_enableWordWrapping || !set_enableAutoSizing) return;
+
+        if (get_fontSizeMax->Invoke<float>(textComponent) >= kDeckSupportPhotoNameMax - 0.01f) return;
+
+        set_enableWordWrapping->Invoke<void>(textComponent, false);
+        set_fontSizeMax->Invoke<void>(textComponent, kDeckSupportPhotoNameMax);
+        set_enableAutoSizing->Invoke<void>(textComponent, true);
+        static int logCount = 0;
+        if (logCount < 3) {
+            ++logCount;
+            Log::InfoFmt("[DeckSupportPhotoName] path=%s max=%.1f", path.c_str(), kDeckSupportPhotoNameMax);
+        }
+    }
+
+    // Issue #22: Photo Settings stat names (DeckPhotoEditScreen .../Abilitys/DeckCommonAbility (n)/AbilityName)
+    // wrap long EN names. Keep them on one line; when the row's AbilityValue is hidden or empty
+    // (e.g. "Grant · ..." rows) widen the name over the value column so autosize does not shrink it.
+    // Rows are reused between photos, so the width is recomputed on every name or value text set.
+    // Also applied to the deck builder Equipment panel (DeckSupportPhotoListCell .../Abilities/...).
+    float GetTextRectWidth(void* textComponent);
+    struct DeckPhotoEditRow {
+        void* name = nullptr;
+        void* value = nullptr;
+        float nameBaseW = -1.0f;
+    };
+    static std::unordered_map<void*, DeckPhotoEditRow> deckPhotoEditRows;
+
+    static bool DeckPhotoEditValueVisible(void* value, const std::string* pendingText) {
+        static auto get_gameObject = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_gameObject");
+        static auto get_activeSelf = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "GameObject", "get_activeSelf");
+        static auto get_text = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_text");
+        if (!value || !IsNativeObjectAlive(value)) return false;
+        if (get_gameObject && get_activeSelf) {
+            void* go = get_gameObject->Invoke<void*>(value);
+            if (go && !get_activeSelf->Invoke<bool>(go)) return false;
+        }
+        std::string s;
+        if (pendingText) {
+            s = *pendingText;
+        } else if (get_text) {
+            auto* str = get_text->Invoke<Il2cppString*>(value);
+            s = str ? str->ToString() : std::string();
+        } else {
+            return true;
+        }
+        return s.find_first_not_of(" \t\r\n") != std::string::npos;
+    }
+
+    void FitDeckPhotoEditAbilityName(void* textComponent, const std::string& text) {
+        if (!textComponent) return;
+        auto klass = Il2cppUtils::get_class_from_instance(textComponent);
+        if (!klass || !klass->name ||
+            (strcmp(klass->name, "SolisText") != 0 && strcmp(klass->name, "TextMeshProUGUI") != 0)) return;
+        const std::string objName = GetUnityObjectName(textComponent);
+        const bool isName = objName == "AbilityName";
+        const bool isValue = objName == "AbilityValue";
+        if (!isName && !isValue) return;
+        static thread_local bool busy = false;
+        if (busy) return;
+        const std::string path = GetUnityComponentPath(textComponent);
+        // Photo Settings rows and the deck builder Equipment panel cells share the DeckCommonAbility row layout.
+        const bool photoEdit = path.find("DeckPhotoEditScreen") != std::string::npos &&
+                               path.find("/Abilitys/") != std::string::npos;
+        const bool equipCell = path.find("DeckSupportPhotoListCell") != std::string::npos &&
+                               path.find("/Abilities/") != std::string::npos;
+        if (!photoEdit && !equipCell) return;
+
+        static auto get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
+        static auto get_parent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_parent");
+        static auto get_pivot = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_pivot");
+        static auto set_sizeDelta = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_sizeDelta", {"UnityEngine.Vector2"});
+        static auto set_anchoredPosition = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_anchoredPosition", {"UnityEngine.Vector2"});
+        static auto get_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableWordWrapping");
+        static auto set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+        if (!get_transform || !get_parent || !get_pivot || !set_sizeDelta || !set_anchoredPosition ||
+            !get_enableWordWrapping || !set_enableWordWrapping) return;
+
+        void* tr = get_transform->Invoke<void*>(textComponent);
+        if (!tr) return;
+        void* row = get_parent->Invoke<void*>(tr);
+        if (!row) return;
+        auto& r = deckPhotoEditRows[row];
+        if (isName) r.name = textComponent; else r.value = textComponent;
+        if (!r.name || !IsNativeObjectAlive(r.name)) return;
+
+        // Value not seen yet for this row: keep the game's width.
+        if (!r.value || !IsNativeObjectAlive(r.value)) return;
+
+        ImageDebugVector2 sd{};
+        ImageDebugVector2 ap{};
+        if (!ReadRectTransformVec2(r.name, true, &sd) || !ReadRectTransformVec2(r.name, false, &ap)) return;
+        if (r.nameBaseW < 0.0f) r.nameBaseW = sd.x;
+        // AbilityValue's width collapses to 0 when its text is empty (it fits its content),
+        // so widen the name to the row's width rather than adding the value's width.
+        // Component.get_transform on a Transform returns itself, so this reads the row rect.
+        const float rowW = GetTextRectWidth(row);
+        if (rowW <= r.nameBaseW) return;
+
+        const bool visible = DeckPhotoEditValueVisible(r.value, isValue ? &text : nullptr);
+        const float target = visible ? r.nameBaseW : rowW;
+        if (std::fabs(target - sd.x) < 0.5f) return;
+
+        void* nameTr = get_transform->Invoke<void*>(r.name);
+        if (!nameTr) return;
+        const auto pivot = get_pivot->Invoke<UnityResolve::UnityType::Vector2>(nameTr);
+        const float delta = target - sd.x;
+        busy = true;
+        set_sizeDelta->Invoke<void>(nameTr, UnityResolve::UnityType::Vector2(target, sd.y));
+        set_anchoredPosition->Invoke<void>(nameTr, UnityResolve::UnityType::Vector2(ap.x + delta * pivot.x, ap.y));
+        busy = false;
+
+        static int logCount = 0;
+        if (logCount < 20) {
+            ++logCount;
+            Log::InfoFmt("[DeckPhotoEditName] path=%s valueVisible=%d w=%.1f->%.1f pivot=%.2f",
+                         path.c_str(), visible ? 1 : 0, sd.x, target, pivot.x);
+        }
+    }
+
+    size_t Utf8CharCount(const std::string& s);
+
+    // Runs after a deck photo stat name/value text has been set (so the name is the localized text).
+    // Long names next to a visible value (e.g. "Enhancement Effect Extension Skill" + "Lv3") wrap
+    // onto two lines instead of autosizing down to a tiny font; other names stay on one line.
+    void RefreshDeckPhotoNameWrap(void* textComponent) {
+        if (!textComponent) return;
+        auto klass = Il2cppUtils::get_class_from_instance(textComponent);
+        if (!klass || !klass->name ||
+            (strcmp(klass->name, "SolisText") != 0 && strcmp(klass->name, "TextMeshProUGUI") != 0)) return;
+        const std::string objName = GetUnityObjectName(textComponent);
+        if (objName != "AbilityName" && objName != "AbilityValue") return;
+        static thread_local bool busy = false;
+        if (busy) return;
+        const std::string path = GetUnityComponentPath(textComponent);
+        const bool photoEdit = path.find("DeckPhotoEditScreen") != std::string::npos &&
+                               path.find("/Abilitys/") != std::string::npos;
+        const bool equipCell = path.find("DeckSupportPhotoListCell") != std::string::npos &&
+                               path.find("/Abilities/") != std::string::npos;
+        if (!photoEdit && !equipCell) return;
+
+        static auto get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
+        static auto get_parent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_parent");
+        static auto get_text = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_text");
+        static auto get_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableWordWrapping");
+        static auto set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+        if (!get_transform || !get_parent || !get_text || !get_enableWordWrapping || !set_enableWordWrapping) return;
+
+        void* tr = get_transform->Invoke<void*>(textComponent);
+        if (!tr) return;
+        void* row = get_parent->Invoke<void*>(tr);
+        if (!row) return;
+        auto it = deckPhotoEditRows.find(row);
+        if (it == deckPhotoEditRows.end()) return;
+        void* name = it->second.name;
+        void* value = it->second.value;
+        if (!name || !IsNativeObjectAlive(name)) return;
+
+        // Value not registered (yet) or gone: treat it as hidden, so the name stays on one line.
+        const bool visible = value && IsNativeObjectAlive(value) && DeckPhotoEditValueVisible(value, nullptr);
+        auto* nameStr = get_text->Invoke<Il2cppString*>(name);
+        const std::string nameText = nameStr ? nameStr->ToString() : std::string();
+        const bool wantWrap = visible && Utf8CharCount(nameText) > 22;
+        if (get_enableWordWrapping->Invoke<bool>(name) == wantWrap) return;
+        busy = true;
+        set_enableWordWrapping->Invoke<void>(name, wantWrap);
+        busy = false;
+    }
+
+    // Runs RefreshDeckPhotoNameWrap when a text hook returns, on every exit path, after the original setter.
+    struct DeckPhotoNameWrapOnExit {
+        void* self;
+        ~DeckPhotoNameWrapOnExit() { RefreshDeckPhotoNameWrap(self); }
+    };
+
     void ProbeTextComponent(void* textComponent, const std::string& text) {
         ProbeScreenRoot(textComponent);
         TryApplyLiveHudGeometry(textComponent, text);
         FitOrientationSelectorLabel(textComponent, text);
         FitCallHistorySheetTitle(textComponent, text);
         FitOfficePointLabel(textComponent);
+        FitDeckSupportPhotoAbilityName(textComponent);
+        FitDeckPhotoEditAbilityName(textComponent, text);
         if (!Config::debugMasterDbLog || !textComponent) return;
         static std::unordered_set<std::string> probed;
         const std::string path = GetUnityComponentPath(textComponent);
@@ -3015,6 +3208,7 @@ namespace HoshimiLocal::HookMain {
     }
 
     DEFINE_HOOK(void, TMP_Text_PopulateTextBackingArray, (void* self, UnityResolve::UnityType::String* text, int start, int length)) {
+        DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         if (!text || loveMeasuring) {
             return TMP_Text_PopulateTextBackingArray_Orig(self, text, start, length);
         }
@@ -3071,6 +3265,7 @@ namespace HoshimiLocal::HookMain {
     }
 
     DEFINE_HOOK(void, TMP_Text_set_text, (void* self, Il2cppString* value, void* mtd)) {
+        DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         if (!value) {
             return TMP_Text_set_text_Orig(self, value, mtd);
         }
@@ -3122,6 +3317,7 @@ namespace HoshimiLocal::HookMain {
     }
 
     DEFINE_HOOK(void, TMP_Text_SetText_1, (void* self, Il2cppString* sourceText, void* mtd)) {
+        DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         if (!sourceText) {
             return TMP_Text_SetText_1_Orig(self, sourceText, mtd);
         }
@@ -3173,6 +3369,7 @@ namespace HoshimiLocal::HookMain {
     }
 
     DEFINE_HOOK(void, TMP_Text_SetText_2, (void* self, Il2cppString* sourceText, bool syncTextInputBox, void* mtd)) {
+        DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
 		if (!sourceText) {
 			return TMP_Text_SetText_2_Orig(self, sourceText, syncTextInputBox, mtd);
 		}
@@ -3342,6 +3539,7 @@ namespace HoshimiLocal::HookMain {
 
     // TMP_Text.SetCharArray(char[], int, int) — 선물함 설명 문구는 이 경로를 통해 설정합니다.
     DEFINE_HOOK(void, TMP_Text_SetCharArray, (void* self, void* charArray, int start, int count, void* mtd)) {
+        DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         if (charArray && start >= 0 && count > 0) {
             // IL2CPP char[] elements are uint16_t (UTF-16)
             auto arr = reinterpret_cast<UnityResolve::UnityType::Array<uint16_t>*>(charArray);
