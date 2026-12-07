@@ -1893,7 +1893,6 @@ namespace HoshimiLocal::HookMain {
         static auto set_anchoredPosition = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_anchoredPosition", {"UnityEngine.Vector2"});
         static auto get_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableWordWrapping");
         static auto set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
-        static auto get_name_text = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_text");
         if (!get_transform || !get_parent || !get_pivot || !set_sizeDelta || !set_anchoredPosition ||
             !get_enableWordWrapping || !set_enableWordWrapping) return;
 
@@ -1924,26 +1923,6 @@ namespace HoshimiLocal::HookMain {
         if (rowW <= r.nameBaseW) return;
 
         const bool visible = DeckPhotoEditValueVisible(r.value, isValue ? &text : nullptr);
-
-        // Long names next to a visible value (e.g. "Enhancement Effect Extension Skill" + "Lv3")
-        // wrap onto two lines instead of autosizing down to a tiny font; short names stay on one line.
-        std::string nameText;
-        if (isName) {
-            nameText = text;
-        } else if (get_name_text) {
-            auto* nameStr = get_name_text->Invoke<Il2cppString*>(r.name);
-            nameText = nameStr ? nameStr->ToString() : std::string();
-        }
-        size_t nameChars = 0;
-        for (unsigned char c : nameText) {
-            if ((c & 0xC0) != 0x80) ++nameChars;
-        }
-        const bool wantWrap = visible && nameChars > 22;
-        if (get_enableWordWrapping->Invoke<bool>(r.name) != wantWrap) {
-            busy = true;
-            set_enableWordWrapping->Invoke<void>(r.name, wantWrap);
-            busy = false;
-        }
         const float target = visible ? r.nameBaseW : rowW;
         if (std::fabs(target - sd.x) < 0.5f) return;
 
@@ -1962,6 +1941,54 @@ namespace HoshimiLocal::HookMain {
             Log::InfoFmt("[DeckPhotoEditName] path=%s valueVisible=%d w=%.1f->%.1f pivot=%.2f",
                          path.c_str(), visible ? 1 : 0, sd.x, target, pivot.x);
         }
+    }
+
+    size_t Utf8CharCount(const std::string& s);
+
+    // Runs after a deck photo stat name/value text has been set (so the name is the localized text).
+    // Long names next to a visible value (e.g. "Enhancement Effect Extension Skill" + "Lv3") wrap
+    // onto two lines instead of autosizing down to a tiny font; other names stay on one line.
+    void RefreshDeckPhotoNameWrap(void* textComponent) {
+        if (!textComponent) return;
+        auto klass = Il2cppUtils::get_class_from_instance(textComponent);
+        if (!klass || !klass->name ||
+            (strcmp(klass->name, "SolisText") != 0 && strcmp(klass->name, "TextMeshProUGUI") != 0)) return;
+        const std::string objName = GetUnityObjectName(textComponent);
+        if (objName != "AbilityName" && objName != "AbilityValue") return;
+        static thread_local bool busy = false;
+        if (busy) return;
+        const std::string path = GetUnityComponentPath(textComponent);
+        const bool photoEdit = path.find("DeckPhotoEditScreen") != std::string::npos &&
+                               path.find("/Abilitys/") != std::string::npos;
+        const bool equipCell = path.find("DeckSupportPhotoListCell") != std::string::npos &&
+                               path.find("/Abilities/") != std::string::npos;
+        if (!photoEdit && !equipCell) return;
+
+        static auto get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
+        static auto get_parent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_parent");
+        static auto get_text = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_text");
+        static auto get_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableWordWrapping");
+        static auto set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+        if (!get_transform || !get_parent || !get_text || !get_enableWordWrapping || !set_enableWordWrapping) return;
+
+        void* tr = get_transform->Invoke<void*>(textComponent);
+        if (!tr) return;
+        void* row = get_parent->Invoke<void*>(tr);
+        if (!row) return;
+        auto it = deckPhotoEditRows.find(row);
+        if (it == deckPhotoEditRows.end()) return;
+        void* name = it->second.name;
+        void* value = it->second.value;
+        if (!name || !IsNativeObjectAlive(name) || !value || !IsNativeObjectAlive(value)) return;
+
+        const bool visible = DeckPhotoEditValueVisible(value, nullptr);
+        auto* nameStr = get_text->Invoke<Il2cppString*>(name);
+        const std::string nameText = nameStr ? nameStr->ToString() : std::string();
+        const bool wantWrap = visible && Utf8CharCount(nameText) > 22;
+        if (get_enableWordWrapping->Invoke<bool>(name) == wantWrap) return;
+        busy = true;
+        set_enableWordWrapping->Invoke<void>(name, wantWrap);
+        busy = false;
     }
 
     void ProbeTextComponent(void* textComponent, const std::string& text) {
@@ -3274,6 +3301,7 @@ namespace HoshimiLocal::HookMain {
             UpdateFont(self);
             TMP_Text_set_text_Orig(self, newText, mtd);
             UpdateFont(self);
+            RefreshDeckPhotoNameWrap(self);
             return;
         }
         if (Config::textTest) {
@@ -3283,6 +3311,7 @@ namespace HoshimiLocal::HookMain {
             TMP_Text_set_text_Orig(self, value, mtd);
         }
         UpdateFont(self);
+        RefreshDeckPhotoNameWrap(self);
     }
 
     DEFINE_HOOK(void, TMP_Text_SetText_1, (void* self, Il2cppString* sourceText, void* mtd)) {
