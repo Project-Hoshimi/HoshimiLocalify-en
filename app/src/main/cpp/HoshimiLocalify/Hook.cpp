@@ -1893,6 +1893,7 @@ namespace HoshimiLocal::HookMain {
         static auto set_anchoredPosition = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_anchoredPosition", {"UnityEngine.Vector2"});
         static auto get_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableWordWrapping");
         static auto set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+        static auto get_name_text = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_text");
         if (!get_transform || !get_parent || !get_pivot || !set_sizeDelta || !set_anchoredPosition ||
             !get_enableWordWrapping || !set_enableWordWrapping) return;
 
@@ -1923,6 +1924,26 @@ namespace HoshimiLocal::HookMain {
         if (rowW <= r.nameBaseW) return;
 
         const bool visible = DeckPhotoEditValueVisible(r.value, isValue ? &text : nullptr);
+
+        // Long names next to a visible value (e.g. "Enhancement Effect Extension Skill" + "Lv3")
+        // wrap onto two lines instead of autosizing down to a tiny font; short names stay on one line.
+        std::string nameText;
+        if (isName) {
+            nameText = text;
+        } else if (get_name_text) {
+            auto* nameStr = get_name_text->Invoke<Il2cppString*>(r.name);
+            nameText = nameStr ? nameStr->ToString() : std::string();
+        }
+        size_t nameChars = 0;
+        for (unsigned char c : nameText) {
+            if ((c & 0xC0) != 0x80) ++nameChars;
+        }
+        const bool wantWrap = visible && nameChars > 22;
+        if (get_enableWordWrapping->Invoke<bool>(r.name) != wantWrap) {
+            busy = true;
+            set_enableWordWrapping->Invoke<void>(r.name, wantWrap);
+            busy = false;
+        }
         const float target = visible ? r.nameBaseW : rowW;
         if (std::fabs(target - sd.x) < 0.5f) return;
 
