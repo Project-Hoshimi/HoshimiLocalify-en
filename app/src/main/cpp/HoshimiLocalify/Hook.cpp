@@ -2091,8 +2091,12 @@ namespace HoshimiLocal::HookMain {
         return true;
     }
 
+    char PhotoDevelopingSlot(void* textComponent, const std::string& origText);
+
     void EnableTextAutoFit(void* textComponent, const std::string& origText, std::string& text) {
         if (!textComponent || textComponent == subtitleTextComponent) return;
+        // The photo print letter slots are sized by TryMakePhotoDevelopingText.
+        if (PhotoDevelopingSlot(textComponent, origText)) return;
         static auto set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
         static auto set_fontSizeMin = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMin", {"System.Single"});
         static auto set_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMax", {"System.Single"});
@@ -2282,28 +2286,47 @@ namespace HoshimiLocal::HookMain {
     }
 
     // Issue #15: the photo print overlay spells 現像中 with one label per character
-    // (DevelopText1..3). Show "Developing" once in the middle label, unwrapped,
-    // and blank the outer two so the word is not split across the slots.
-    bool TryMakePhotoDevelopingText(void* textComponent, const std::string& origText, std::string* ret) {
-        if (!ret || !textComponent) return false;
-        if (origText != "現" && origText != "像" && origText != "中") return false;
+    // (DevelopText1..3 at x = -56, 0, +56). Returns the slot digit '1'..'3' for those
+    // labels, or 0 for anything else.
+    char PhotoDevelopingSlot(void* textComponent, const std::string& origText) {
+        if (!textComponent) return 0;
+        if (origText != "現" && origText != "像" && origText != "中") return 0;
         const std::string path = GetUnityComponentPath(textComponent);
         static const std::string kRoot = "PhotoDevelopRoot/DevelopTextRoot/DevelopText";
         const size_t at = path.find(kRoot);
-        if (at == std::string::npos || at + kRoot.size() >= path.size()) return false;
+        if (at == std::string::npos || at + kRoot.size() >= path.size()) return 0;
         const char slot = path[at + kRoot.size()];
-        if (slot != '2') {
-            if (slot != '1' && slot != '3') return false;
-            *ret = "";
-            return true;
-        }
+        return (slot == '1' || slot == '2' || slot == '3') ? slot : 0;
+    }
+
+    // Every slot gets the whole "Developing..." centred on the middle slot, and
+    // <alpha=#00> hides the parts the other slots draw, so the game's per-slot bounce
+    // still moves "Devel", "oping" and "..." one after another. The outer slots get
+    // a 112-unit side margin (2 x the 56-unit slot spacing) to move their centre onto
+    // the middle slot. Autosize stays off so all three keep the same size.
+    bool TryMakePhotoDevelopingText(void* textComponent, const std::string& origText, std::string* ret) {
+        if (!ret) return false;
+        const char slot = PhotoDevelopingSlot(textComponent, origText);
+        if (!slot) return false;
         auto klass = Il2cppUtils::get_class_from_instance(textComponent);
-        if (klass && klass->name &&
-            (strcmp(klass->name, "SolisText") == 0 || strcmp(klass->name, "TextMeshProUGUI") == 0)) {
-            static auto set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
-            if (set_enableWordWrapping) set_enableWordWrapping->Invoke<void>(textComponent, false);
-        }
-        *ret = "Developing";
+        if (!klass || !klass->name ||
+            (strcmp(klass->name, "SolisText") != 0 && strcmp(klass->name, "TextMeshProUGUI") != 0)) return false;
+        static auto set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+        static auto set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
+        static auto set_richText = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_richText", {"System.Boolean"});
+        static auto set_alignment = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_alignment", {"TMPro.TextAlignmentOptions"});
+        static auto set_margin = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_margin", {"UnityEngine.Vector4"});
+        if (!set_richText || !set_margin) return false;
+        if (set_enableWordWrapping) set_enableWordWrapping->Invoke<void>(textComponent, false);
+        if (set_enableAutoSizing) set_enableAutoSizing->Invoke<void>(textComponent, false);
+        set_richText->Invoke<void>(textComponent, true);
+        if (set_alignment) set_alignment->Invoke<void>(textComponent, 514);  // Center
+        const float left = slot == '1' ? 112.0f : 0.0f;
+        const float right = slot == '3' ? 112.0f : 0.0f;
+        set_margin->Invoke<void>(textComponent, UnityResolve::UnityType::Vector4(left, 0.0f, right, 0.0f));
+        if (slot == '1') *ret = "Devel<alpha=#00>oping...";
+        else if (slot == '2') *ret = "<alpha=#00>Devel<alpha=#FF>oping<alpha=#00>...";
+        else *ret = "<alpha=#00>Developing<alpha=#FF>...";
         return true;
     }
 
