@@ -1874,6 +1874,8 @@ namespace HoshimiLocal::HookMain {
         const bool isName = objName == "AbilityName";
         const bool isValue = objName == "AbilityValue";
         if (!isName && !isValue) return;
+        static thread_local bool busy = false;
+        if (busy) return;
         const std::string path = GetUnityComponentPath(textComponent);
         if (path.find("DeckPhotoEditScreen") == std::string::npos ||
             path.find("/Abilitys/") == std::string::npos) return;
@@ -1897,10 +1899,12 @@ namespace HoshimiLocal::HookMain {
         if (!r.name || !IsNativeObjectAlive(r.name)) return;
 
         if (isName && get_enableWordWrapping->Invoke<bool>(r.name)) {
+            busy = true;
             set_enableWordWrapping->Invoke<void>(r.name, false);
+            busy = false;
         }
         // Value not seen yet for this row: keep the game's width.
-        if (!r.value) return;
+        if (!r.value || !IsNativeObjectAlive(r.value)) return;
 
         ImageDebugVector2 sd{};
         ImageDebugVector2 ap{};
@@ -1917,8 +1921,10 @@ namespace HoshimiLocal::HookMain {
         if (!nameTr) return;
         const auto pivot = get_pivot->Invoke<UnityResolve::UnityType::Vector2>(nameTr);
         const float delta = target - sd.x;
+        busy = true;
         set_sizeDelta->Invoke<void>(nameTr, UnityResolve::UnityType::Vector2(target, sd.y));
         set_anchoredPosition->Invoke<void>(nameTr, UnityResolve::UnityType::Vector2(ap.x + delta * pivot.x, ap.y));
+        busy = false;
 
         static int logCount = 0;
         if (logCount < 20) {
