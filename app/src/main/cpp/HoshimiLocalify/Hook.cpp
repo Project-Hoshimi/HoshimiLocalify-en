@@ -1578,6 +1578,51 @@ namespace HoshimiLocal::HookMain {
         busy = false;
     }
 
+    // Issue #13: the Call History sheet title ("Call History with {name}") is far
+    // longer than the JP title and wraps onto a second line that spills out of the
+    // header panel and over the subtitle. Keep it on one line and let TMP autosize
+    // shrink the font to fit the header width.
+    void FitCallHistorySheetTitle(void* textComponent, const std::string& text) {
+        if (!textComponent) return;
+        static const std::string kPrefix = "Call History with ";
+        if (text.compare(0, kPrefix.size(), kPrefix) != 0) return;
+        // Only TMP labels: ProbeTextComponent is also reached from uGUI Text and
+        // input-field setters, which must not receive TMP_Text calls.
+        auto klass = Il2cppUtils::get_class_from_instance(textComponent);
+        if (!klass || !klass->name ||
+            (strcmp(klass->name, "SolisText") != 0 && strcmp(klass->name, "TextMeshProUGUI") != 0)) return;
+        static auto set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+        static auto set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
+        static auto get_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableAutoSizing");
+        static auto set_fontSizeMin = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMin", {"System.Single"});
+        static auto set_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMax", {"System.Single"});
+        static auto get_fontSize = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSize");
+        if (!set_enableAutoSizing || !get_enableAutoSizing || !set_fontSizeMin || !set_fontSizeMax || !get_fontSize) return;
+
+        // Already autosizing: applied on an earlier set_text. Skipping keeps the max
+        // at the design size (get_fontSize returns the shrunk size once autosize runs).
+        if (get_enableAutoSizing->Invoke<bool>(textComponent)) return;
+
+        static thread_local bool busy = false;
+        if (busy) return;
+        busy = true;
+
+        const float design = get_fontSize->Invoke<float>(textComponent);
+        if (design > 0.0f) {
+            if (set_enableWordWrapping) set_enableWordWrapping->Invoke<void>(textComponent, false);
+            set_fontSizeMax->Invoke<void>(textComponent, design);
+            set_fontSizeMin->Invoke<void>(textComponent, design * 0.3f);
+            set_enableAutoSizing->Invoke<void>(textComponent, true);
+            static int logCount = 0;
+            if (logCount < 3) {
+                ++logCount;
+                Log::InfoFmt("[CallHistoryTitle] class=%s path=%s design=%.2f", klass->name,
+                             GetUnityComponentPath(textComponent).c_str(), design);
+            }
+        }
+        busy = false;
+    }
+
     // The game strips '\n' from some strings before showing them on one line
     // (story header title, character short profiles). Harmless for JP, but our
     // multi-line EN translations come out glued ("ActuallyWant"). Map each
@@ -1692,6 +1737,7 @@ namespace HoshimiLocal::HookMain {
         ProbeScreenRoot(textComponent);
         TryApplyLiveHudGeometry(textComponent, text);
         FitOrientationSelectorLabel(textComponent, text);
+        FitCallHistorySheetTitle(textComponent, text);
         if (!Config::debugMasterDbLog || !textComponent) return;
         static std::unordered_set<std::string> probed;
         const std::string path = GetUnityComponentPath(textComponent);
