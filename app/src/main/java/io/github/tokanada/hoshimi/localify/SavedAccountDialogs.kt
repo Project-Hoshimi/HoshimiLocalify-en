@@ -39,6 +39,7 @@ object SavedAccountDialogs {
                 try {
                     val profileId = activeProfileId(filesDir)
                     val accounts = SavedAccountStore.list(filesDir, profileId)
+                    Log.i(TAG, "SavedAccountDialogs: link sheet opened, ${accounts.size} saved login(s) for this server")
                     if (accounts.isEmpty()) return@execute
                     val serverName = serverName(filesDir, profileId)
                     mainHandler.post {
@@ -54,6 +55,7 @@ object SavedAccountDialogs {
 
     /** Native callback after a successful login with link credentials. */
     fun onLinkPasswordMigrated(userId: String, password: String) {
+        Log.i(TAG, "SavedAccountDialogs: login credentials received from native")
         if (userId.isBlank() || password.isBlank()) return
         mainHandler.post {
             val filesDir = usableActivity()?.filesDir ?: return@post
