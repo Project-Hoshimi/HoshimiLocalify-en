@@ -289,7 +289,7 @@ namespace HoshimiLocal::HookMain {
 
         // Forwards the pending pair to Kotlin if it is fresh (<10 min) and both parts are set.
         // The pair is cleared whether it was consumed or found stale, so credentials never linger.
-        void ConsumePendingCredentials(const char* source) {
+        void ConsumePendingCredentials() {
             std::string userId;
             std::string password;
             {
@@ -307,19 +307,7 @@ namespace HoshimiLocal::HookMain {
                 pendingUserId.clear();
                 pendingPassword.clear();
             }
-            HoshimiLocal::Log::InfoFmt("SavedLogin: login success detected via %s", source);
             HoshimiLocal::Log::SetMigratedCredentials(userId, password);
-        }
-
-        // One-shot diagnostic latches; values are never logged, only that a hook was reached.
-        std::atomic<bool> userIdSetterLogged{false};
-        std::atomic<bool> passwordSetterLogged{false};
-        std::atomic<bool> onetimeTokenGetterLogged{false};
-        std::atomic<bool> sheetInputLogged{false};
-
-        void LogOnce(std::atomic<bool>& latch, const char* message) {
-            if (latch.exchange(true)) return;
-            HoshimiLocal::Log::Info(message);
         }
 
         // Snapshots both sheet input fields into the pending pair. Called from the sheet's
@@ -339,7 +327,6 @@ namespace HoshimiLocal::HookMain {
                 pendingPassword = password;
                 pendingSetAt = std::chrono::steady_clock::now();
             }
-            LogOnce(sheetInputLogged, "SavedLogin: sheet input captured");
         }
     }
 
@@ -348,8 +335,6 @@ namespace HoshimiLocal::HookMain {
         if (MigrationMigratePasswordRequest_set_UserId_Orig) {
             MigrationMigratePasswordRequest_set_UserId_Orig(self, value, method);
         }
-        SavedLogin::LogOnce(SavedLogin::userIdSetterLogged,
-                            "SavedLogin: MigrationMigratePasswordRequest_set_UserId reached");
         if (!value) return;
         const auto text = value->ToString();
         std::lock_guard<std::mutex> guard(SavedLogin::credentialMutex);
@@ -362,24 +347,11 @@ namespace HoshimiLocal::HookMain {
         if (MigrationMigratePasswordRequest_set_Password_Orig) {
             MigrationMigratePasswordRequest_set_Password_Orig(self, value, method);
         }
-        SavedLogin::LogOnce(SavedLogin::passwordSetterLogged,
-                            "SavedLogin: MigrationMigratePasswordRequest_set_Password reached");
         if (!value) return;
         const auto text = value->ToString();
         std::lock_guard<std::mutex> guard(SavedLogin::credentialMutex);
         SavedLogin::pendingPassword = text;
         SavedLogin::pendingSetAt = std::chrono::steady_clock::now();
-    }
-
-    DEFINE_HOOK(Il2cppString*, MigrationMigrateResponse_get_OnetimeToken, (void* self, void* method)) {
-        if (!MigrationMigrateResponse_get_OnetimeToken_Orig) return nullptr;
-        auto result = MigrationMigrateResponse_get_OnetimeToken_Orig(self, method);
-        if (!result) return result;
-        if (result->ToString().empty()) return result;
-        SavedLogin::LogOnce(SavedLogin::onetimeTokenGetterLogged,
-                            "SavedLogin: MigrationMigrateResponse_get_OnetimeToken reached");
-        SavedLogin::ConsumePendingCredentials("get_OnetimeToken");
-        return result;
     }
 
     DEFINE_HOOK(void, CodeTakeOverActionSheetView_b__10_0,
@@ -408,7 +380,6 @@ namespace HoshimiLocal::HookMain {
             SavedLogin::pendingUserId.clear();
             SavedLogin::pendingPassword.clear();
         }
-        HoshimiLocal::Log::Info("SavedLogin: link sheet opened");
         if (!self) return;
         const auto handle = UnityResolve::Invoke<uint32_t, void*, bool>(
                 "il2cpp_gchandle_new_weakref", self, false);
@@ -643,7 +614,7 @@ namespace HoshimiLocal::HookMain {
     DEFINE_HOOK(SolisUniTask, AccountManagerMigration_MigrateAsync,
                 (Il2cppString* onetimeToken, void* ct, void* method)) {
         if (onetimeToken && !onetimeToken->ToString().empty()) {
-            SavedLogin::ConsumePendingCredentials("MigrateAsync");
+            SavedLogin::ConsumePendingCredentials();
         }
         if (!AccountManagerMigration_MigrateAsync_Orig) return SolisUniTask{};
         return AccountManagerMigration_MigrateAsync_Orig(onetimeToken, ct, method);
@@ -8129,9 +8100,6 @@ namespace HoshimiLocal::HookMain {
         ADD_HOOK(MigrationMigratePasswordRequest_set_Password, Il2cppUtils::GetMethodPointer(
                 "Assembly-CSharp.dll", "Solis.Common.Proto.Api", "MigrationMigratePasswordRequest",
                 "set_Password", {"*"}));
-        ADD_HOOK(MigrationMigrateResponse_get_OnetimeToken, Il2cppUtils::GetMethodPointer(
-                "Assembly-CSharp.dll", "Solis.Common.Proto.Api", "MigrationMigrateResponse",
-                "get_OnetimeToken"));
         ADD_HOOK(CodeTakeOverActionSheetView_SetEvent, Il2cppUtils::GetMethodPointer(
                 "Assembly-CSharp.dll", "Solis.Common.Account", "CodeTakeOverActionSheetView",
                 "SetEvent"));
