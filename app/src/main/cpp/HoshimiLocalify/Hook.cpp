@@ -1904,11 +1904,6 @@ namespace HoshimiLocal::HookMain {
         if (isName) r.name = textComponent; else r.value = textComponent;
         if (!r.name || !IsNativeObjectAlive(r.name)) return;
 
-        if (isName && get_enableWordWrapping->Invoke<bool>(r.name)) {
-            busy = true;
-            set_enableWordWrapping->Invoke<void>(r.name, false);
-            busy = false;
-        }
         // Value not seen yet for this row: keep the game's width.
         if (!r.value || !IsNativeObjectAlive(r.value)) return;
 
@@ -1942,6 +1937,61 @@ namespace HoshimiLocal::HookMain {
                          path.c_str(), visible ? 1 : 0, sd.x, target, pivot.x);
         }
     }
+
+    size_t Utf8CharCount(const std::string& s);
+
+    // Runs after a deck photo stat name/value text has been set (so the name is the localized text).
+    // Long names next to a visible value (e.g. "Enhancement Effect Extension Skill" + "Lv3") wrap
+    // onto two lines instead of autosizing down to a tiny font; other names stay on one line.
+    void RefreshDeckPhotoNameWrap(void* textComponent) {
+        if (!textComponent) return;
+        auto klass = Il2cppUtils::get_class_from_instance(textComponent);
+        if (!klass || !klass->name ||
+            (strcmp(klass->name, "SolisText") != 0 && strcmp(klass->name, "TextMeshProUGUI") != 0)) return;
+        const std::string objName = GetUnityObjectName(textComponent);
+        if (objName != "AbilityName" && objName != "AbilityValue") return;
+        static thread_local bool busy = false;
+        if (busy) return;
+        const std::string path = GetUnityComponentPath(textComponent);
+        const bool photoEdit = path.find("DeckPhotoEditScreen") != std::string::npos &&
+                               path.find("/Abilitys/") != std::string::npos;
+        const bool equipCell = path.find("DeckSupportPhotoListCell") != std::string::npos &&
+                               path.find("/Abilities/") != std::string::npos;
+        if (!photoEdit && !equipCell) return;
+
+        static auto get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
+        static auto get_parent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_parent");
+        static auto get_text = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_text");
+        static auto get_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableWordWrapping");
+        static auto set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+        if (!get_transform || !get_parent || !get_text || !get_enableWordWrapping || !set_enableWordWrapping) return;
+
+        void* tr = get_transform->Invoke<void*>(textComponent);
+        if (!tr) return;
+        void* row = get_parent->Invoke<void*>(tr);
+        if (!row) return;
+        auto it = deckPhotoEditRows.find(row);
+        if (it == deckPhotoEditRows.end()) return;
+        void* name = it->second.name;
+        void* value = it->second.value;
+        if (!name || !IsNativeObjectAlive(name)) return;
+
+        // Value not registered (yet) or gone: treat it as hidden, so the name stays on one line.
+        const bool visible = value && IsNativeObjectAlive(value) && DeckPhotoEditValueVisible(value, nullptr);
+        auto* nameStr = get_text->Invoke<Il2cppString*>(name);
+        const std::string nameText = nameStr ? nameStr->ToString() : std::string();
+        const bool wantWrap = visible && Utf8CharCount(nameText) > 22;
+        if (get_enableWordWrapping->Invoke<bool>(name) == wantWrap) return;
+        busy = true;
+        set_enableWordWrapping->Invoke<void>(name, wantWrap);
+        busy = false;
+    }
+
+    // Runs RefreshDeckPhotoNameWrap when a text hook returns, on every exit path, after the original setter.
+    struct DeckPhotoNameWrapOnExit {
+        void* self;
+        ~DeckPhotoNameWrapOnExit() { RefreshDeckPhotoNameWrap(self); }
+    };
 
     void ProbeTextComponent(void* textComponent, const std::string& text) {
         ProbeScreenRoot(textComponent);
@@ -3158,6 +3208,7 @@ namespace HoshimiLocal::HookMain {
     }
 
     DEFINE_HOOK(void, TMP_Text_PopulateTextBackingArray, (void* self, UnityResolve::UnityType::String* text, int start, int length)) {
+        DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         if (!text || loveMeasuring) {
             return TMP_Text_PopulateTextBackingArray_Orig(self, text, start, length);
         }
@@ -3214,6 +3265,7 @@ namespace HoshimiLocal::HookMain {
     }
 
     DEFINE_HOOK(void, TMP_Text_set_text, (void* self, Il2cppString* value, void* mtd)) {
+        DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         if (!value) {
             return TMP_Text_set_text_Orig(self, value, mtd);
         }
@@ -3265,6 +3317,7 @@ namespace HoshimiLocal::HookMain {
     }
 
     DEFINE_HOOK(void, TMP_Text_SetText_1, (void* self, Il2cppString* sourceText, void* mtd)) {
+        DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         if (!sourceText) {
             return TMP_Text_SetText_1_Orig(self, sourceText, mtd);
         }
@@ -3316,6 +3369,7 @@ namespace HoshimiLocal::HookMain {
     }
 
     DEFINE_HOOK(void, TMP_Text_SetText_2, (void* self, Il2cppString* sourceText, bool syncTextInputBox, void* mtd)) {
+        DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
 		if (!sourceText) {
 			return TMP_Text_SetText_2_Orig(self, sourceText, syncTextInputBox, mtd);
 		}
@@ -3485,6 +3539,7 @@ namespace HoshimiLocal::HookMain {
 
     // TMP_Text.SetCharArray(char[], int, int) — 선물함 설명 문구는 이 경로를 통해 설정합니다.
     DEFINE_HOOK(void, TMP_Text_SetCharArray, (void* self, void* charArray, int start, int count, void* mtd)) {
+        DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         if (charArray && start >= 0 && count > 0) {
             // IL2CPP char[] elements are uint16_t (UTF-16)
             auto arr = reinterpret_cast<UnityResolve::UnityType::Array<uint16_t>*>(charArray);
