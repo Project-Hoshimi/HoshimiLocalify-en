@@ -31,6 +31,14 @@ namespace HoshimiLocal::Log {
     // Result of a requested native account wipe, consumed through ClearUserDataLoop.
     void SetClearUserDataResult(bool success);
     void ClearUserDataLoop(JNIEnv *env, jclass clazz);
+
+    // Link-password sheet opening reported by the native hook, consumed through LinkPasswordSheetLoop.
+    void SetLinkPasswordSheetOpened();
+    void LinkPasswordSheetLoop(JNIEnv *env, jclass clazz);
+
+    // Credentials captured from a successful password login, consumed through MigratedCredentialsLoop.
+    void SetMigratedCredentials(const std::string& userId, const std::string& password);
+    void MigratedCredentialsLoop(JNIEnv *env, jclass clazz);
 }
 
 #endif //IDOLYPRIDE_LOCALIFY_LOG_H

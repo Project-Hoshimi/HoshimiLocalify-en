@@ -61,6 +61,9 @@ object ServerSwitchOverlay {
     private var activityRef: WeakReference<Activity>? = null
     private var buttonRef: WeakReference<Button>? = null
 
+    /** The activity the overlay is attached to, or null once it has been collected. */
+    fun currentActivity(): Activity? = activityRef?.get()
+
     /** Adds the overlay to [activity]'s content view (idempotent, runs on the main thread). */
     fun attach(activity: Activity) {
         handler.post { attachOnMain(activity) }

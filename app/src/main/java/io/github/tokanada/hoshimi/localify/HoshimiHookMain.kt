@@ -747,6 +747,22 @@ class HoshimiHookMain : IXposedHookLoadPackage, IXposedHookZygoteInit {
         fun onTitleScreenChanged(visible: Boolean) {
             ServerSwitchOverlay.onTitleScreenChanged(visible)
         }
+
+        /** Fills the two in-game link credential fields from native. */
+        @JvmStatic
+        external fun fillLinkCredentials(userId: String, password: String)
+
+        /** Called from native when the "Enter Link Password" sheet opens. */
+        @JvmStatic
+        fun onLinkPasswordSheetOpened() {
+            SavedAccountDialogs.onLinkPasswordSheetOpened()
+        }
+
+        /** Called from native after a successful login with the given link credentials. */
+        @JvmStatic
+        fun onLinkPasswordMigrated(userId: String, password: String) {
+            SavedAccountDialogs.onLinkPasswordMigrated(userId, password)
+        }
     }
 
     init {
