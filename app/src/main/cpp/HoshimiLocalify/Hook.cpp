@@ -1669,8 +1669,8 @@ namespace HoshimiLocal::HookMain {
         const auto pivot = get_pivot->Invoke<UnityResolve::UnityType::Vector2>(tr);
 
         const float delta = kOfficePointLabelWidth - sd.x;
-        set_sizeDelta->Invoke<void>(textComponent, UnityResolve::UnityType::Vector2(kOfficePointLabelWidth, sd.y));
-        set_anchoredPosition->Invoke<void>(textComponent, UnityResolve::UnityType::Vector2(ap.x + delta * pivot.x, ap.y));
+        set_sizeDelta->Invoke<void>(tr, UnityResolve::UnityType::Vector2(kOfficePointLabelWidth, sd.y));
+        set_anchoredPosition->Invoke<void>(tr, UnityResolve::UnityType::Vector2(ap.x + delta * pivot.x, ap.y));
 
         const float design = get_fontSize->Invoke<float>(textComponent);
         if (design > 0.0f) {
