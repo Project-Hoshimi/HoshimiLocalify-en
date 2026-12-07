@@ -2046,10 +2046,11 @@ namespace HoshimiLocal::HookMain {
             !get_enableWordWrapping || !set_enableWordWrapping || !set_enableAutoSizing) return;
 
         if (info->designSize <= 0) {
-            info->designSize = get_enableAutoSizing->Invoke<bool>(textComponent)
-                                   ? get_fontSizeMax->Invoke<float>(textComponent)
-                                   : get_fontSize->Invoke<float>(textComponent);
-            if (info->designSize <= 1.0f) return;
+            const float captured = get_enableAutoSizing->Invoke<bool>(textComponent)
+                                       ? get_fontSizeMax->Invoke<float>(textComponent)
+                                       : get_fontSize->Invoke<float>(textComponent);
+            if (captured <= 1.0f) return;
+            info->designSize = captured;
             static int logCount = 0;
             if (logCount < 40) {
                 ++logCount;
@@ -2057,14 +2058,16 @@ namespace HoshimiLocal::HookMain {
             }
         }
 
+        const float design = info->designSize;
+
         if (get_enableWordWrapping->Invoke<bool>(textComponent)) {
             set_enableWordWrapping->Invoke<void>(textComponent, false);
         }
-        if (std::fabs(get_fontSizeMax->Invoke<float>(textComponent) - info->designSize) > 0.01f) {
-            set_fontSizeMax->Invoke<void>(textComponent, info->designSize);
+        if (std::fabs(get_fontSizeMax->Invoke<float>(textComponent) - design) > 0.01f) {
+            set_fontSizeMax->Invoke<void>(textComponent, design);
         }
-        if (std::fabs(get_fontSizeMin->Invoke<float>(textComponent) - info->designSize * 0.5f) > 0.01f) {
-            set_fontSizeMin->Invoke<void>(textComponent, info->designSize * 0.5f);
+        if (std::fabs(get_fontSizeMin->Invoke<float>(textComponent) - design * 0.5f) > 0.01f) {
+            set_fontSizeMin->Invoke<void>(textComponent, design * 0.5f);
         }
         if (!get_enableAutoSizing->Invoke<bool>(textComponent)) {
             set_enableAutoSizing->Invoke<void>(textComponent, true);
