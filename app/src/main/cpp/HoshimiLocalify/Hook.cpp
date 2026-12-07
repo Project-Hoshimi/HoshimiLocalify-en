@@ -1837,6 +1837,7 @@ namespace HoshimiLocal::HookMain {
     // wrap long EN names. Keep them on one line; when the row's AbilityValue is hidden or empty
     // (e.g. "Grant · ..." rows) widen the name over the value column so autosize does not shrink it.
     // Rows are reused between photos, so the width is recomputed on every name or value text set.
+    float GetTextRectWidth(void* textComponent);
     struct DeckPhotoEditRow {
         void* name = nullptr;
         void* value = nullptr;
@@ -1910,11 +1911,14 @@ namespace HoshimiLocal::HookMain {
         ImageDebugVector2 ap{};
         if (!ReadRectTransformVec2(r.name, true, &sd) || !ReadRectTransformVec2(r.name, false, &ap)) return;
         if (r.nameBaseW < 0.0f) r.nameBaseW = sd.x;
-        ImageDebugVector2 vsd{};
-        if (!ReadRectTransformVec2(r.value, true, &vsd)) return;
+        // AbilityValue's width collapses to 0 when its text is empty (it fits its content),
+        // so widen the name to the row's width rather than adding the value's width.
+        // Component.get_transform on a Transform returns itself, so this reads the row rect.
+        const float rowW = GetTextRectWidth(row);
+        if (rowW <= r.nameBaseW) return;
 
         const bool visible = DeckPhotoEditValueVisible(r.value, isValue ? &text : nullptr);
-        const float target = visible ? r.nameBaseW : r.nameBaseW + vsd.x;
+        const float target = visible ? r.nameBaseW : rowW;
         if (std::fabs(target - sd.x) < 0.5f) return;
 
         void* nameTr = get_transform->Invoke<void*>(r.name);
