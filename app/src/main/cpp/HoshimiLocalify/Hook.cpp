@@ -7067,7 +7067,7 @@ namespace HoshimiLocal::HookMain {
         static auto Component_get_gameObject = Il2cppUtils::GetMethod(
                 "UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_gameObject");
         static auto GameObject_get_activeInHierarchy = Il2cppUtils::GetMethod(
-                "UnityEngine.CoreModule.dll", "UnityEngine", "GameObject", "get_activeInHierarchy");
+                "UnityEngine.CoreModule.dll", "UnityEngine", "GameObject", "get_activeSelf");
         static auto TMP_get_text = Il2cppUtils::GetMethod(
                 "Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_text");
         static auto set_sizeDelta = Il2cppUtils::GetMethod(
