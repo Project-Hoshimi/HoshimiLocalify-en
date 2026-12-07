@@ -1904,11 +1904,6 @@ namespace HoshimiLocal::HookMain {
         if (isName) r.name = textComponent; else r.value = textComponent;
         if (!r.name || !IsNativeObjectAlive(r.name)) return;
 
-        if (isName && get_enableWordWrapping->Invoke<bool>(r.name)) {
-            busy = true;
-            set_enableWordWrapping->Invoke<void>(r.name, false);
-            busy = false;
-        }
         // Value not seen yet for this row: keep the game's width.
         if (!r.value || !IsNativeObjectAlive(r.value)) return;
 
@@ -1979,9 +1974,10 @@ namespace HoshimiLocal::HookMain {
         if (it == deckPhotoEditRows.end()) return;
         void* name = it->second.name;
         void* value = it->second.value;
-        if (!name || !IsNativeObjectAlive(name) || !value || !IsNativeObjectAlive(value)) return;
+        if (!name || !IsNativeObjectAlive(name)) return;
 
-        const bool visible = DeckPhotoEditValueVisible(value, nullptr);
+        // Value not registered (yet) or gone: treat it as hidden, so the name stays on one line.
+        const bool visible = value && IsNativeObjectAlive(value) && DeckPhotoEditValueVisible(value, nullptr);
         auto* nameStr = get_text->Invoke<Il2cppString*>(name);
         const std::string nameText = nameStr ? nameStr->ToString() : std::string();
         const bool wantWrap = visible && Utf8CharCount(nameText) > 22;
@@ -1990,6 +1986,12 @@ namespace HoshimiLocal::HookMain {
         set_enableWordWrapping->Invoke<void>(name, wantWrap);
         busy = false;
     }
+
+    // Runs RefreshDeckPhotoNameWrap when a text hook returns, on every exit path, after the original setter.
+    struct DeckPhotoNameWrapOnExit {
+        void* self;
+        ~DeckPhotoNameWrapOnExit() { RefreshDeckPhotoNameWrap(self); }
+    };
 
     void ProbeTextComponent(void* textComponent, const std::string& text) {
         ProbeScreenRoot(textComponent);
@@ -3206,6 +3208,7 @@ namespace HoshimiLocal::HookMain {
     }
 
     DEFINE_HOOK(void, TMP_Text_PopulateTextBackingArray, (void* self, UnityResolve::UnityType::String* text, int start, int length)) {
+        DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         if (!text || loveMeasuring) {
             return TMP_Text_PopulateTextBackingArray_Orig(self, text, start, length);
         }
@@ -3262,6 +3265,7 @@ namespace HoshimiLocal::HookMain {
     }
 
     DEFINE_HOOK(void, TMP_Text_set_text, (void* self, Il2cppString* value, void* mtd)) {
+        DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         if (!value) {
             return TMP_Text_set_text_Orig(self, value, mtd);
         }
@@ -3301,7 +3305,6 @@ namespace HoshimiLocal::HookMain {
             UpdateFont(self);
             TMP_Text_set_text_Orig(self, newText, mtd);
             UpdateFont(self);
-            RefreshDeckPhotoNameWrap(self);
             return;
         }
         if (Config::textTest) {
@@ -3311,10 +3314,10 @@ namespace HoshimiLocal::HookMain {
             TMP_Text_set_text_Orig(self, value, mtd);
         }
         UpdateFont(self);
-        RefreshDeckPhotoNameWrap(self);
     }
 
     DEFINE_HOOK(void, TMP_Text_SetText_1, (void* self, Il2cppString* sourceText, void* mtd)) {
+        DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         if (!sourceText) {
             return TMP_Text_SetText_1_Orig(self, sourceText, mtd);
         }
@@ -3366,6 +3369,7 @@ namespace HoshimiLocal::HookMain {
     }
 
     DEFINE_HOOK(void, TMP_Text_SetText_2, (void* self, Il2cppString* sourceText, bool syncTextInputBox, void* mtd)) {
+        DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
 		if (!sourceText) {
 			return TMP_Text_SetText_2_Orig(self, sourceText, syncTextInputBox, mtd);
 		}
@@ -3535,6 +3539,7 @@ namespace HoshimiLocal::HookMain {
 
     // TMP_Text.SetCharArray(char[], int, int) — 선물함 설명 문구는 이 경로를 통해 설정합니다.
     DEFINE_HOOK(void, TMP_Text_SetCharArray, (void* self, void* charArray, int start, int count, void* mtd)) {
+        DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         if (charArray && start >= 0 && count > 0) {
             // IL2CPP char[] elements are uint16_t (UTF-16)
             auto arr = reinterpret_cast<UnityResolve::UnityType::Array<uint16_t>*>(charArray);
