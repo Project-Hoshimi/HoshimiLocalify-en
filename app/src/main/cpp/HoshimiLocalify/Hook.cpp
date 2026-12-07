@@ -1586,33 +1586,39 @@ namespace HoshimiLocal::HookMain {
         if (!textComponent) return;
         static const std::string kPrefix = "Call History with ";
         if (text.compare(0, kPrefix.size(), kPrefix) != 0) return;
+        // Only TMP labels: ProbeTextComponent is also reached from uGUI Text and
+        // input-field setters, which must not receive TMP_Text calls.
+        auto klass = Il2cppUtils::get_class_from_instance(textComponent);
+        if (!klass || !klass->name ||
+            (strcmp(klass->name, "SolisText") != 0 && strcmp(klass->name, "TextMeshProUGUI") != 0)) return;
         static auto set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
         static auto set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
+        static auto get_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableAutoSizing");
         static auto set_fontSizeMin = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMin", {"System.Single"});
         static auto set_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMax", {"System.Single"});
         static auto get_fontSize = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSize");
-        if (!set_enableWordWrapping || !set_enableAutoSizing || !set_fontSizeMin || !set_fontSizeMax || !get_fontSize) return;
+        if (!set_enableAutoSizing || !get_enableAutoSizing || !set_fontSizeMin || !set_fontSizeMax || !get_fontSize) return;
+
+        // Already autosizing: applied on an earlier set_text. Skipping keeps the max
+        // at the design size (get_fontSize returns the shrunk size once autosize runs).
+        if (get_enableAutoSizing->Invoke<bool>(textComponent)) return;
 
         static thread_local bool busy = false;
         if (busy) return;
         busy = true;
 
-        // Remember the design size per component: once autosize runs, get_fontSize
-        // returns the shrunk size, and reusing that as the max would ratchet it down.
-        static std::unordered_map<void*, float> designSizes;
-        auto it = designSizes.find(textComponent);
-        float design = it != designSizes.end() ? it->second : get_fontSize->Invoke<float>(textComponent);
+        const float design = get_fontSize->Invoke<float>(textComponent);
         if (design > 0.0f) {
-            designSizes[textComponent] = design;
-            set_enableWordWrapping->Invoke<void>(textComponent, false);
+            if (set_enableWordWrapping) set_enableWordWrapping->Invoke<void>(textComponent, false);
             set_fontSizeMax->Invoke<void>(textComponent, design);
             set_fontSizeMin->Invoke<void>(textComponent, design * 0.3f);
             set_enableAutoSizing->Invoke<void>(textComponent, true);
-        }
-        static std::unordered_set<void*> logged;
-        if (logged.insert(textComponent).second) {
-            Log::InfoFmt("[CallHistoryTitle] path=%s design=%.2f",
-                         GetUnityComponentPath(textComponent).c_str(), design);
+            static int logCount = 0;
+            if (logCount < 3) {
+                ++logCount;
+                Log::InfoFmt("[CallHistoryTitle] class=%s path=%s design=%.2f", klass->name,
+                             GetUnityComponentPath(textComponent).c_str(), design);
+            }
         }
         busy = false;
     }
