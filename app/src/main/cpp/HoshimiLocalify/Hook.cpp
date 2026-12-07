@@ -1625,6 +1625,73 @@ namespace HoshimiLocal::HookMain {
         busy = false;
     }
 
+    // Issue #19: Office stat card footer label ("Current" / "This month") is a 46-wide centred box sized for 現在; the EN text spills off both sides of the card. Left-align it, widen it rightward towards the value (left edge kept), and let TMP autosize shrink it if still too long. Autosize being on marks it as already applied (get_fontSize returns the shrunk size afterwards).
+    void FitOfficePointLabel(void* textComponent) {
+        if (!textComponent) return;
+        auto klass = Il2cppUtils::get_class_from_instance(textComponent);
+        if (!klass || !klass->name ||
+            (strcmp(klass->name, "SolisText") != 0 && strcmp(klass->name, "TextMeshProUGUI") != 0)) return;
+        if (GetUnityObjectName(textComponent) != "Label") return;
+        const std::string path = GetUnityComponentPath(textComponent);
+        if (path.find("/CompanyTopButton/Point/Label") == std::string::npos) return;
+
+        static auto get_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableAutoSizing");
+        if (!get_enableAutoSizing) return;
+        // Already autosizing: applied on an earlier set_text (get_fontSize returns the shrunk size once autosize runs).
+        if (get_enableAutoSizing->Invoke<bool>(textComponent)) return;
+
+        static thread_local bool busy = false;
+        if (busy) return;
+        busy = true;
+
+        constexpr float kOfficePointLabelWidth = 116.0f;
+
+        ImageDebugVector2 sd{};
+        if (!ReadRectTransformVec2(textComponent, true, &sd)) { busy = false; return; }
+        ImageDebugVector2 ap{};
+        if (!ReadRectTransformVec2(textComponent, false, &ap)) { busy = false; return; }
+
+        static auto get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
+        static auto get_pivot = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_pivot");
+        static auto set_sizeDelta = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_sizeDelta", {"UnityEngine.Vector2"});
+        static auto set_anchoredPosition = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_anchoredPosition", {"UnityEngine.Vector2"});
+        static auto set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+        static auto set_alignment = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_alignment", {"TMPro.TextAlignmentOptions"});
+        static auto set_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMax", {"System.Single"});
+        static auto set_fontSizeMin = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMin", {"System.Single"});
+        static auto set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
+        static auto get_fontSize = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSize");
+        if (!get_transform || !get_pivot || !set_sizeDelta || !set_anchoredPosition ||
+            !set_enableWordWrapping || !set_alignment || !set_fontSizeMax || !set_fontSizeMin || !set_enableAutoSizing || !get_fontSize) {
+            busy = false;
+            return;
+        }
+
+        void* tr = get_transform->Invoke<void*>(textComponent);
+        if (!tr) { busy = false; return; }
+        const auto pivot = get_pivot->Invoke<UnityResolve::UnityType::Vector2>(tr);
+
+        const float design = get_fontSize->Invoke<float>(textComponent);
+        if (design <= 0.0f) { busy = false; return; }
+
+        const float delta = kOfficePointLabelWidth - sd.x;
+        set_sizeDelta->Invoke<void>(tr, UnityResolve::UnityType::Vector2(kOfficePointLabelWidth, sd.y));
+        set_anchoredPosition->Invoke<void>(tr, UnityResolve::UnityType::Vector2(ap.x + delta * pivot.x, ap.y));
+
+        set_enableWordWrapping->Invoke<void>(textComponent, false);
+        set_alignment->Invoke<void>(textComponent, 4097);
+        set_fontSizeMax->Invoke<void>(textComponent, design);
+        set_fontSizeMin->Invoke<void>(textComponent, design * 0.5f);
+        set_enableAutoSizing->Invoke<void>(textComponent, true);
+        static int logCount = 0;
+        if (logCount < 3) {
+            ++logCount;
+            Log::InfoFmt("[OfficePointLabel] path=%s w=%.1f->%.1f pivot=%.2f design=%.2f",
+                         path.c_str(), sd.x, kOfficePointLabelWidth, pivot.x, design);
+        }
+        busy = false;
+    }
+
     // The game strips '\n' from some strings before showing them on one line
     // (story header title, character short profiles). Harmless for JP, but our
     // multi-line EN translations come out glued ("ActuallyWant"). Map each
@@ -1740,6 +1807,7 @@ namespace HoshimiLocal::HookMain {
         TryApplyLiveHudGeometry(textComponent, text);
         FitOrientationSelectorLabel(textComponent, text);
         FitCallHistorySheetTitle(textComponent, text);
+        FitOfficePointLabel(textComponent);
         if (!Config::debugMasterDbLog || !textComponent) return;
         static std::unordered_set<std::string> probed;
         const std::string path = GetUnityComponentPath(textComponent);
