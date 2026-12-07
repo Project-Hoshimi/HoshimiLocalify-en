@@ -1625,7 +1625,7 @@ namespace HoshimiLocal::HookMain {
         busy = false;
     }
 
-    // Issue #19: Office stat card footer label ("Current" / "This month") is a 46-wide centred box sized for 現在; the EN text spills off both sides of the card. Left-align it, widen it rightward towards the value (left edge kept), and let TMP autosize shrink it if still too long.
+    // Issue #19: Office stat card footer label ("Current" / "This month") is a 46-wide centred box sized for 現在; the EN text spills off both sides of the card. Left-align it, widen it rightward towards the value (left edge kept), and let TMP autosize shrink it if still too long. Autosize being on marks it as already applied (get_fontSize returns the shrunk size afterwards).
     void FitOfficePointLabel(void* textComponent) {
         if (!textComponent) return;
         auto klass = Il2cppUtils::get_class_from_instance(textComponent);
@@ -1634,6 +1634,11 @@ namespace HoshimiLocal::HookMain {
         if (GetUnityObjectName(textComponent) != "Label") return;
         const std::string path = GetUnityComponentPath(textComponent);
         if (path.find("/CompanyTopButton/Point/Label") == std::string::npos) return;
+
+        static auto get_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableAutoSizing");
+        if (!get_enableAutoSizing) return;
+        // Already autosizing: applied on an earlier set_text (get_fontSize returns the shrunk size once autosize runs).
+        if (get_enableAutoSizing->Invoke<bool>(textComponent)) return;
 
         static thread_local bool busy = false;
         if (busy) return;
@@ -1645,8 +1650,6 @@ namespace HoshimiLocal::HookMain {
         if (!ReadRectTransformVec2(textComponent, true, &sd)) { busy = false; return; }
         ImageDebugVector2 ap{};
         if (!ReadRectTransformVec2(textComponent, false, &ap)) { busy = false; return; }
-
-        if (sd.x >= kOfficePointLabelWidth - 1.0f) { busy = false; return; }
 
         static auto get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
         static auto get_pivot = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_pivot");
@@ -1668,23 +1671,23 @@ namespace HoshimiLocal::HookMain {
         if (!tr) { busy = false; return; }
         const auto pivot = get_pivot->Invoke<UnityResolve::UnityType::Vector2>(tr);
 
+        const float design = get_fontSize->Invoke<float>(textComponent);
+        if (design <= 0.0f) { busy = false; return; }
+
         const float delta = kOfficePointLabelWidth - sd.x;
         set_sizeDelta->Invoke<void>(tr, UnityResolve::UnityType::Vector2(kOfficePointLabelWidth, sd.y));
         set_anchoredPosition->Invoke<void>(tr, UnityResolve::UnityType::Vector2(ap.x + delta * pivot.x, ap.y));
 
-        const float design = get_fontSize->Invoke<float>(textComponent);
-        if (design > 0.0f) {
-            set_enableWordWrapping->Invoke<void>(textComponent, false);
-            set_alignment->Invoke<void>(textComponent, 4097);
-            set_fontSizeMax->Invoke<void>(textComponent, design);
-            set_fontSizeMin->Invoke<void>(textComponent, design * 0.5f);
-            set_enableAutoSizing->Invoke<void>(textComponent, true);
-            static int logCount = 0;
-            if (logCount < 3) {
-                ++logCount;
-                Log::InfoFmt("[OfficePointLabel] path=%s w=%.1f->%.1f pivot=%.2f design=%.2f",
-                             path.c_str(), sd.x, kOfficePointLabelWidth, pivot.x, design);
-            }
+        set_enableWordWrapping->Invoke<void>(textComponent, false);
+        set_alignment->Invoke<void>(textComponent, 4097);
+        set_fontSizeMax->Invoke<void>(textComponent, design);
+        set_fontSizeMin->Invoke<void>(textComponent, design * 0.5f);
+        set_enableAutoSizing->Invoke<void>(textComponent, true);
+        static int logCount = 0;
+        if (logCount < 3) {
+            ++logCount;
+            Log::InfoFmt("[OfficePointLabel] path=%s w=%.1f->%.1f pivot=%.2f design=%.2f",
+                         path.c_str(), sd.x, kOfficePointLabelWidth, pivot.x, design);
         }
         busy = false;
     }
