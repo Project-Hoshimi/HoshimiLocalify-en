@@ -7066,7 +7066,7 @@ namespace HoshimiLocal::HookMain {
         // modals, so this must run on every call, not only when the wrapper was created.
         static auto Component_get_gameObject = Il2cppUtils::GetMethod(
                 "UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_gameObject");
-        static auto GameObject_get_activeInHierarchy = Il2cppUtils::GetMethod(
+        static auto GameObject_get_activeSelf = Il2cppUtils::GetMethod(
                 "UnityEngine.CoreModule.dll", "UnityEngine", "GameObject", "get_activeSelf");
         static auto TMP_get_text = Il2cppUtils::GetMethod(
                 "Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_text");
@@ -7080,13 +7080,13 @@ namespace HoshimiLocal::HookMain {
 
         // An unresolvable lookup must not shrink the title: keep the original width then.
         bool dateVisible = true;
-        if (Component_get_gameObject && GameObject_get_activeInHierarchy && TMP_get_text) {
+        if (Component_get_gameObject && GameObject_get_activeSelf && TMP_get_text) {
             void* dateText = SavedLogin::ReadObjectField(bar, "_arrivedTime");
             if (!dateText || !IsNativeObjectAlive(dateText)) {
                 dateVisible = false;
             } else {
                 void* dateGo = Component_get_gameObject->Invoke<void*>(dateText);
-                dateVisible = dateGo && GameObject_get_activeInHierarchy->Invoke<bool>(dateGo);
+                dateVisible = dateGo && GameObject_get_activeSelf->Invoke<bool>(dateGo);
                 if (dateVisible) {
                     auto* dateStr = TMP_get_text->Invoke<Il2cppString*>(dateText);
                     const std::string dateTextStr = dateStr ? dateStr->ToString() : std::string();
