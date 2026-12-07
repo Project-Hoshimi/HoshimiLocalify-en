@@ -1993,6 +1993,61 @@ namespace HoshimiLocal::HookMain {
         ~DeckPhotoNameWrapOnExit() { RefreshDeckPhotoNameWrap(self); }
     };
 
+    // Issue #25: Sort / Filter sheets (photo, card, accessory ... "*FilterSheet*") have EN labels that
+    // overflow into neighbouring toggles or wrap one syllable per line ("Dese / lect / All").
+    // Keep each label on one line and let TMP autosize shrink it to its own rect.
+    void FitFilterSheetLabel(void* textComponent) {
+        if (!textComponent) return;
+        auto klass = Il2cppUtils::get_class_from_instance(textComponent);
+        if (!klass || !klass->name ||
+            (strcmp(klass->name, "SolisText") != 0 && strcmp(klass->name, "TextMeshProUGUI") != 0)) return;
+
+        // The sheet root sits deeper than GetUnityComponentPath's default depth, and walking 30
+        // parents on every text set is costly, so cache the per-component result.
+        static std::unordered_map<void*, bool> inFilterSheet;
+        auto cached = inFilterSheet.find(textComponent);
+        bool match;
+        if (cached != inFilterSheet.end()) {
+            match = cached->second;
+        } else {
+            static auto get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
+            if (!get_transform) return;
+            void* tr = get_transform->Invoke<void*>(textComponent);
+            if (!tr) return;
+            const std::string path = GetUnityTransformPath(tr, 30);
+            match = path.find("FilterSheet") != std::string::npos;
+            if (inFilterSheet.size() > 4096) inFilterSheet.clear();
+            inFilterSheet[textComponent] = match;
+        }
+        if (!match) return;
+
+        static auto get_fontSize = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSize");
+        static auto get_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableAutoSizing");
+        static auto set_fontSizeMin = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMin", {"System.Single"});
+        static auto set_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMax", {"System.Single"});
+        static auto get_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableWordWrapping");
+        static auto set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+        static auto set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
+        if (!get_fontSize || !get_enableAutoSizing || !set_fontSizeMin || !set_fontSizeMax ||
+            !get_enableWordWrapping || !set_enableWordWrapping || !set_enableAutoSizing) return;
+
+        if (get_enableWordWrapping->Invoke<bool>(textComponent)) {
+            set_enableWordWrapping->Invoke<void>(textComponent, false);
+        }
+        if (get_enableAutoSizing->Invoke<bool>(textComponent)) return;
+        const float size = get_fontSize->Invoke<float>(textComponent);
+        if (size <= 1.0f) return;
+        set_fontSizeMax->Invoke<void>(textComponent, size);
+        set_fontSizeMin->Invoke<void>(textComponent, size * 0.5f);
+        set_enableAutoSizing->Invoke<void>(textComponent, true);
+
+        static int logCount = 0;
+        if (logCount < 40) {
+            ++logCount;
+            Log::InfoFmt("[FilterSheetLabel] %s size=%.1f", GetUnityComponentPath(textComponent).c_str(), size);
+        }
+    }
+
     void ProbeTextComponent(void* textComponent, const std::string& text) {
         ProbeScreenRoot(textComponent);
         TryApplyLiveHudGeometry(textComponent, text);
@@ -2001,6 +2056,7 @@ namespace HoshimiLocal::HookMain {
         FitOfficePointLabel(textComponent);
         FitDeckSupportPhotoAbilityName(textComponent);
         FitDeckPhotoEditAbilityName(textComponent, text);
+        FitFilterSheetLabel(textComponent);
         if (!Config::debugMasterDbLog || !textComponent) return;
         static std::unordered_set<std::string> probed;
         const std::string path = GetUnityComponentPath(textComponent);
