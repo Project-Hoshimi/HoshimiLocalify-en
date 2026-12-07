@@ -1802,12 +1802,44 @@ namespace HoshimiLocal::HookMain {
         Log::SetScreenRoot(root);
     }
 
+    // Issue #22: deck builder Equipment photo stat names (DeckSupportPhotoListCell AbilityName) autosize with fontSizeMax 16, far smaller than their values. Raise the cap; autosize still shrinks long names to fit the 240-wide rect.
+    void FitDeckSupportPhotoAbilityName(void* textComponent) {
+        if (!textComponent) return;
+        auto klass = Il2cppUtils::get_class_from_instance(textComponent);
+        if (!klass || !klass->name ||
+            (strcmp(klass->name, "SolisText") != 0 && strcmp(klass->name, "TextMeshProUGUI") != 0)) return;
+        if (GetUnityObjectName(textComponent) != "AbilityName") return;
+        const std::string path = GetUnityComponentPath(textComponent);
+        if (path.find("DeckSupportPhotoListCell") == std::string::npos ||
+            path.find("/Abilities/") == std::string::npos) return;
+
+        constexpr float kDeckSupportPhotoNameMax = 26.0f;
+
+        static auto get_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSizeMax");
+        static auto set_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMax", {"System.Single"});
+        static auto set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+        static auto set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
+        if (!get_fontSizeMax || !set_fontSizeMax || !set_enableWordWrapping || !set_enableAutoSizing) return;
+
+        if (get_fontSizeMax->Invoke<float>(textComponent) >= kDeckSupportPhotoNameMax - 0.01f) return;
+
+        set_enableWordWrapping->Invoke<void>(textComponent, false);
+        set_fontSizeMax->Invoke<void>(textComponent, kDeckSupportPhotoNameMax);
+        set_enableAutoSizing->Invoke<void>(textComponent, true);
+        static int logCount = 0;
+        if (logCount < 3) {
+            ++logCount;
+            Log::InfoFmt("[DeckSupportPhotoName] path=%s max=%.1f", path.c_str(), kDeckSupportPhotoNameMax);
+        }
+    }
+
     void ProbeTextComponent(void* textComponent, const std::string& text) {
         ProbeScreenRoot(textComponent);
         TryApplyLiveHudGeometry(textComponent, text);
         FitOrientationSelectorLabel(textComponent, text);
         FitCallHistorySheetTitle(textComponent, text);
         FitOfficePointLabel(textComponent);
+        FitDeckSupportPhotoAbilityName(textComponent);
         if (!Config::debugMasterDbLog || !textComponent) return;
         static std::unordered_set<std::string> probed;
         const std::string path = GetUnityComponentPath(textComponent);
