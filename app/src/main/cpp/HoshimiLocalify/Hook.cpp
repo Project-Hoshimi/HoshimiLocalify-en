@@ -1578,6 +1578,45 @@ namespace HoshimiLocal::HookMain {
         busy = false;
     }
 
+    // Issue #13: the Call History sheet title ("Call History with {name}") is far
+    // longer than the JP title and wraps onto a second line that spills out of the
+    // header panel and over the subtitle. Keep it on one line and let TMP autosize
+    // shrink the font to fit the header width.
+    void FitCallHistorySheetTitle(void* textComponent, const std::string& text) {
+        if (!textComponent) return;
+        static const std::string kPrefix = "Call History with ";
+        if (text.compare(0, kPrefix.size(), kPrefix) != 0) return;
+        static auto set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+        static auto set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
+        static auto set_fontSizeMin = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMin", {"System.Single"});
+        static auto set_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMax", {"System.Single"});
+        static auto get_fontSize = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSize");
+        if (!set_enableWordWrapping || !set_enableAutoSizing || !set_fontSizeMin || !set_fontSizeMax || !get_fontSize) return;
+
+        static thread_local bool busy = false;
+        if (busy) return;
+        busy = true;
+
+        // Remember the design size per component: once autosize runs, get_fontSize
+        // returns the shrunk size, and reusing that as the max would ratchet it down.
+        static std::unordered_map<void*, float> designSizes;
+        auto it = designSizes.find(textComponent);
+        float design = it != designSizes.end() ? it->second : get_fontSize->Invoke<float>(textComponent);
+        if (design > 0.0f) {
+            designSizes[textComponent] = design;
+            set_enableWordWrapping->Invoke<void>(textComponent, false);
+            set_fontSizeMax->Invoke<void>(textComponent, design);
+            set_fontSizeMin->Invoke<void>(textComponent, design * 0.3f);
+            set_enableAutoSizing->Invoke<void>(textComponent, true);
+        }
+        static std::unordered_set<void*> logged;
+        if (logged.insert(textComponent).second) {
+            Log::InfoFmt("[CallHistoryTitle] path=%s design=%.2f",
+                         GetUnityComponentPath(textComponent).c_str(), design);
+        }
+        busy = false;
+    }
+
     // The game strips '\n' from some strings before showing them on one line
     // (story header title, character short profiles). Harmless for JP, but our
     // multi-line EN translations come out glued ("ActuallyWant"). Map each
@@ -1692,6 +1731,7 @@ namespace HoshimiLocal::HookMain {
         ProbeScreenRoot(textComponent);
         TryApplyLiveHudGeometry(textComponent, text);
         FitOrientationSelectorLabel(textComponent, text);
+        FitCallHistorySheetTitle(textComponent, text);
         if (!Config::debugMasterDbLog || !textComponent) return;
         static std::unordered_set<std::string> probed;
         const std::string path = GetUnityComponentPath(textComponent);
