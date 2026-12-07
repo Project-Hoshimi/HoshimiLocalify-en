@@ -6999,7 +6999,9 @@ namespace HoshimiLocal::HookMain {
 
             void* go = CreateGameObject(TitleMarquee::kMaskName);
             if (!go) return;
-            if (!AddComponentByType(go, "UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform")) return;
+            void* mask = AddComponentByType(go, "UnityEngine.UI.dll", "UnityEngine.UI", "RectMask2D");
+            if (!mask) return;
+            // RectMask2D's [RequireComponent(typeof(RectTransform))] creates the RectTransform; adding it directly crashes.
             void* wrapperTr = GetGameObjectTransform(go);
             if (!wrapperTr) return;
 
@@ -7035,7 +7037,6 @@ namespace HoshimiLocal::HookMain {
                              UnityResolve::UnityType::Vector2(sizeDelta.x, sizeDelta.y + 40.0f));
             Transform_set_localScale->Invoke<void>(wrapperTr, UnityResolve::UnityType::Vector3(1.0f, 1.0f, 1.0f));
 
-            void* mask = AddComponentByType(go, "UnityEngine.UI.dll", "UnityEngine.UI", "RectMask2D");
             if (mask) {
                 struct MarqueeVec2Int { int32_t x; int32_t y; };
                 static auto RectMask2D_set_softness = Il2cppUtils::GetMethod(
