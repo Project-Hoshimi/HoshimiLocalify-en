@@ -1837,6 +1837,7 @@ namespace HoshimiLocal::HookMain {
     // wrap long EN names. Keep them on one line; when the row's AbilityValue is hidden or empty
     // (e.g. "Grant · ..." rows) widen the name over the value column so autosize does not shrink it.
     // Rows are reused between photos, so the width is recomputed on every name or value text set.
+    // Also applied to the deck builder Equipment panel (DeckSupportPhotoListCell .../Abilities/...).
     float GetTextRectWidth(void* textComponent);
     struct DeckPhotoEditRow {
         void* name = nullptr;
@@ -1878,8 +1879,12 @@ namespace HoshimiLocal::HookMain {
         static thread_local bool busy = false;
         if (busy) return;
         const std::string path = GetUnityComponentPath(textComponent);
-        if (path.find("DeckPhotoEditScreen") == std::string::npos ||
-            path.find("/Abilitys/") == std::string::npos) return;
+        // Photo Settings rows and the deck builder Equipment panel cells share the DeckCommonAbility row layout.
+        const bool photoEdit = path.find("DeckPhotoEditScreen") != std::string::npos &&
+                               path.find("/Abilitys/") != std::string::npos;
+        const bool equipCell = path.find("DeckSupportPhotoListCell") != std::string::npos &&
+                               path.find("/Abilities/") != std::string::npos;
+        if (!photoEdit && !equipCell) return;
 
         static auto get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
         static auto get_parent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_parent");
