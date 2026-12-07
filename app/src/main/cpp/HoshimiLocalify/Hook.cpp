@@ -7060,6 +7060,60 @@ namespace HoshimiLocal::HookMain {
             }
         }
 
+        // Call History cards have no date label, so the title can use that free space:
+        // widen the mask when the right-side date is missing. Cards are recycled between
+        // modals, so this must run on every call, not only when the wrapper was created.
+        static auto Component_get_gameObject = Il2cppUtils::GetMethod(
+                "UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_gameObject");
+        static auto GameObject_get_activeInHierarchy = Il2cppUtils::GetMethod(
+                "UnityEngine.CoreModule.dll", "UnityEngine", "GameObject", "get_activeInHierarchy");
+        static auto TMP_get_text = Il2cppUtils::GetMethod(
+                "Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_text");
+        static auto set_sizeDelta = Il2cppUtils::GetMethod(
+                "UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_sizeDelta", {"UnityEngine.Vector2"});
+
+        void* wrapperTr = Transform_get_parent->Invoke<void*>(titleTr);
+        if (!wrapperTr) return;
+        void* wrapperParentTr = Transform_get_parent->Invoke<void*>(wrapperTr);
+        if (!wrapperParentTr) return;
+
+        // An unresolvable lookup must not shrink the title: keep the original width then.
+        bool dateVisible = true;
+        if (Component_get_gameObject && GameObject_get_activeInHierarchy && TMP_get_text) {
+            void* dateText = SavedLogin::ReadObjectField(bar, "_arrivedTime");
+            if (!dateText || !IsNativeObjectAlive(dateText)) {
+                dateVisible = false;
+            } else {
+                void* dateGo = Component_get_gameObject->Invoke<void*>(dateText);
+                dateVisible = dateGo && GameObject_get_activeInHierarchy->Invoke<bool>(dateGo);
+                if (dateVisible) {
+                    auto* dateStr = TMP_get_text->Invoke<Il2cppString*>(dateText);
+                    const std::string dateTextStr = dateStr ? dateStr->ToString() : std::string();
+                    dateVisible = dateTextStr.find_first_not_of(' ') != std::string::npos;
+                }
+            }
+        }
+
+        const float baseWidth = get_sizeDelta->Invoke<UnityResolve::UnityType::Vector2>(titleTr).x;
+        const float parentWidth = get_rect->Invoke<UnityResolve::UnityType::Rect>(wrapperParentTr).fWidth;
+        const auto wrapperPos = get_anchoredPosition->Invoke<UnityResolve::UnityType::Vector2>(wrapperTr);
+        const auto wrapperSize = get_sizeDelta->Invoke<UnityResolve::UnityType::Vector2>(wrapperTr);
+
+        float targetWidth = baseWidth;
+        if (!dateVisible) targetWidth = std::max(baseWidth, parentWidth - 2.0f * wrapperPos.x);
+
+        if (set_sizeDelta && std::fabs(targetWidth - wrapperSize.x) > 0.5f) {
+            set_sizeDelta->Invoke<void>(wrapperTr,
+                                        UnityResolve::UnityType::Vector2(targetWidth, wrapperSize.y));
+        }
+
+        static int widthLogCount = 0;
+        if (widthLogCount < 6) {
+            ++widthLogCount;
+            Log::InfoFmt("[TitleMarquee] date visible=%d width=%.1f parent=%.1f base=%.1f",
+                         dateVisible ? 1 : 0, targetWidth, parentWidth, baseWidth);
+        }
+
         // Let the text render past the card bounds so it can be scrolled inside the mask.
         static auto TMP_set_overflowMode = Il2cppUtils::GetMethod(
                 "Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_overflowMode", {"TMPro.TextOverflowModes"});
@@ -7070,8 +7124,6 @@ namespace HoshimiLocal::HookMain {
         const float preferred = TMP_get_preferredWidth->Invoke<float>(title);
 
         // The title's parent is now the wrapper, so its rect is the visible width.
-        void* wrapperTr = Transform_get_parent->Invoke<void*>(titleTr);
-        if (!wrapperTr) return;
         const float width = get_rect->Invoke<UnityResolve::UnityType::Rect>(wrapperTr).fWidth;
         const float overflow = preferred - width;
 
