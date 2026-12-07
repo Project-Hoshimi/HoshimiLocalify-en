@@ -3486,8 +3486,9 @@ namespace HoshimiLocal::HookMain {
 
     void* GetSystemTypeObject(const char* assemblyName, const char* nameSpaceName, const char* className) {
         auto klass = Il2cppUtils::GetClass(assemblyName, nameSpaceName, className);
-        if (!klass) return nullptr;
-        auto type = UnityResolve::Invoke<void*>("il2cpp_class_get_type", klass);
+        if (!klass || !klass->address) return nullptr;
+        // GetClass returns the UnityResolve wrapper; il2cpp wants the raw Il2CppClass*.
+        auto type = UnityResolve::Invoke<void*>("il2cpp_class_get_type", klass->address);
         if (!type) return nullptr;
         return UnityResolve::Invoke<void*>("il2cpp_type_get_object", type);
     }
