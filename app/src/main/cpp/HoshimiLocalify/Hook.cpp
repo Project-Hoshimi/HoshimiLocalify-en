@@ -6979,8 +6979,11 @@ namespace HoshimiLocal::HookMain {
         if (!titleTr) return;
         void* parentTr = Transform_get_parent->Invoke<void*>(titleTr);
         if (!parentTr) return;
+        const std::string parentName = GetObjectName(parentTr);
+        // GetObjectName returns "" on failure, which must not be read as "not wrapped".
+        if (parentName.empty()) return;
 
-        if (GetObjectName(parentTr) != TitleMarquee::kMaskName) {
+        if (parentName != TitleMarquee::kMaskName) {
             // First time this title is seen: the wrapper does not exist yet.
             const auto anchorMin = get_anchorMin->Invoke<UnityResolve::UnityType::Vector2>(titleTr);
             const auto anchorMax = get_anchorMax->Invoke<UnityResolve::UnityType::Vector2>(titleTr);
@@ -7027,7 +7030,9 @@ namespace HoshimiLocal::HookMain {
             Transform_SetParent->Invoke<void>(wrapperTr, parentTr, false);
             if (siblingIndex >= 0) Transform_SetSiblingIndex->Invoke<void>(wrapperTr, siblingIndex);
 
-            SetRectTransform(wrapperTr, anchorMin, anchorMax, pivot, anchoredPosition, sizeDelta);
+            // Pad the mask 40 units vertically so RectMask2D does not clip 48pt descenders.
+            SetRectTransform(wrapperTr, anchorMin, anchorMax, pivot, anchoredPosition,
+                             UnityResolve::UnityType::Vector2(sizeDelta.x, sizeDelta.y + 40.0f));
             Transform_set_localScale->Invoke<void>(wrapperTr, UnityResolve::UnityType::Vector3(1.0f, 1.0f, 1.0f));
 
             void* mask = AddComponentByType(go, "UnityEngine.UI.dll", "UnityEngine.UI", "RectMask2D");
@@ -7077,7 +7082,7 @@ namespace HoshimiLocal::HookMain {
             void* target = TitleMarquee::entries[i].handle
                     ? UnityResolve::Invoke<void*, uint32_t>("il2cpp_gchandle_get_target", TitleMarquee::entries[i].handle)
                     : nullptr;
-            if (!target) {
+            if (!target || !IsNativeObjectAlive(target)) {
                 if (TitleMarquee::entries[i].handle) {
                     UnityResolve::Invoke<void, uint32_t>("il2cpp_gchandle_free", TitleMarquee::entries[i].handle);
                 }
