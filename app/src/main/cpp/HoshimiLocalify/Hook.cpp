@@ -1833,6 +1833,31 @@ namespace HoshimiLocal::HookMain {
         }
     }
 
+    // Issue #22: Photo Settings stat names (DeckPhotoEditScreen .../Abilitys/.../AbilityName) wrap long EN names onto two tiny lines in the 44-high row. Keep them on one line; autosize shrinks to fit the 260-wide rect.
+    void FitDeckPhotoEditAbilityName(void* textComponent) {
+        if (!textComponent) return;
+        auto klass = Il2cppUtils::get_class_from_instance(textComponent);
+        if (!klass || !klass->name ||
+            (strcmp(klass->name, "SolisText") != 0 && strcmp(klass->name, "TextMeshProUGUI") != 0)) return;
+        if (GetUnityObjectName(textComponent) != "AbilityName") return;
+        const std::string path = GetUnityComponentPath(textComponent);
+        if (path.find("DeckPhotoEditScreen") == std::string::npos ||
+            path.find("/Abilitys/") == std::string::npos) return;
+
+        static auto get_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableWordWrapping");
+        static auto set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+        if (!get_enableWordWrapping || !set_enableWordWrapping) return;
+
+        if (!get_enableWordWrapping->Invoke<bool>(textComponent)) return;
+
+        set_enableWordWrapping->Invoke<void>(textComponent, false);
+        static int logCount = 0;
+        if (logCount < 3) {
+            ++logCount;
+            Log::InfoFmt("[DeckPhotoEditName] path=%s nowrap", path.c_str());
+        }
+    }
+
     void ProbeTextComponent(void* textComponent, const std::string& text) {
         ProbeScreenRoot(textComponent);
         TryApplyLiveHudGeometry(textComponent, text);
@@ -1840,6 +1865,7 @@ namespace HoshimiLocal::HookMain {
         FitCallHistorySheetTitle(textComponent, text);
         FitOfficePointLabel(textComponent);
         FitDeckSupportPhotoAbilityName(textComponent);
+        FitDeckPhotoEditAbilityName(textComponent);
         if (!Config::debugMasterDbLog || !textComponent) return;
         static std::unordered_set<std::string> probed;
         const std::string path = GetUnityComponentPath(textComponent);
