@@ -2299,9 +2299,9 @@ namespace HoshimiLocal::HookMain {
         return (slot == '1' || slot == '2' || slot == '3') ? slot : 0;
     }
 
-    // Every slot gets the whole "Developing..." centred on the middle slot, and
+    // Every slot gets the whole "Developing" centred on the middle slot, and
     // <alpha=#00> hides the parts the other slots draw, so the game's per-slot bounce
-    // still moves "Devel", "oping" and "..." one after another. The outer slots get
+    // still moves "Deve", "lop" and "ing" one after another. The outer slots get
     // a 112-unit side margin (2 x the 56-unit slot spacing) to move their centre onto
     // the middle slot. Autosize stays off so all three keep the same size.
     bool TryMakePhotoDevelopingText(void* textComponent, const std::string& origText, std::string* ret) {
@@ -2324,9 +2324,9 @@ namespace HoshimiLocal::HookMain {
         const float left = slot == '1' ? 112.0f : 0.0f;
         const float right = slot == '3' ? 112.0f : 0.0f;
         set_margin->Invoke<void>(textComponent, UnityResolve::UnityType::Vector4(left, 0.0f, right, 0.0f));
-        if (slot == '1') *ret = "Devel<alpha=#00>oping...";
-        else if (slot == '2') *ret = "<alpha=#00>Devel<alpha=#FF>oping<alpha=#00>...";
-        else *ret = "<alpha=#00>Developing<alpha=#FF>...";
+        if (slot == '1') *ret = "Deve<alpha=#00>loping";
+        else if (slot == '2') *ret = "<alpha=#00>Deve<alpha=#FF>lop<alpha=#00>ing";
+        else *ret = "<alpha=#00>Develop<alpha=#FF>ing";
         return true;
     }
 
