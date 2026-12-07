@@ -648,10 +648,12 @@ namespace HoshimiLocal::HookMain {
     }
 
     void UpdatePhoneSubtitleOverlay();
+    void UpdateTalkHistoryTitleMarquees();
 
     DEFINE_HOOK(void, EndCameraRendering, (void* ctx, void* camera, void* method)) {
         EndCameraRendering_Orig(ctx, camera, method);
         UpdatePhoneSubtitleOverlay();
+        UpdateTalkHistoryTitleMarquees();
 
         if (g_clearUserDataRequested.exchange(false)) {
             HoshimiLocal::Log::SetClearUserDataResult(ClearUserDataOnce());
@@ -3484,8 +3486,9 @@ namespace HoshimiLocal::HookMain {
 
     void* GetSystemTypeObject(const char* assemblyName, const char* nameSpaceName, const char* className) {
         auto klass = Il2cppUtils::GetClass(assemblyName, nameSpaceName, className);
-        if (!klass) return nullptr;
-        auto type = UnityResolve::Invoke<void*>("il2cpp_class_get_type", klass);
+        if (!klass || !klass->address) return nullptr;
+        // GetClass returns the UnityResolve wrapper; il2cpp wants the raw Il2CppClass*.
+        auto type = UnityResolve::Invoke<void*>("il2cpp_class_get_type", klass->address);
         if (!type) return nullptr;
         return UnityResolve::Invoke<void*>("il2cpp_type_get_object", type);
     }
@@ -6927,6 +6930,306 @@ namespace HoshimiLocal::HookMain {
         }
     }
 
+    // Issue #14: chat-history card titles ("Call History" / "Past interactions") are
+    // clipped by TMP with an ellipsis when they are longer than the card. Wrap each
+    // TalkHistoryBar._title in a RectTransform + RectMask2D and scroll it horizontally
+    // while the current title overflows.
+    namespace TitleMarquee {
+        struct Entry { uint32_t handle; float overflow; float startTime; float lastX; };
+        std::vector<Entry> entries;   // Unity main thread only
+        int lastFrame = -1;
+        constexpr const char* kMaskName = "HoshimiMarqueeMask";
+        constexpr float kHoldSeconds = 1.5f;     // pause at start and at end
+        constexpr float kSpeed = 80.0f;          // canvas units per second
+        constexpr size_t kMaxEntries = 64;
+    }
+
+    // Called right after the game assigned new data to a TalkHistoryBar card. Re-runs on
+    // every recycled card, so all layout work is guarded by the wrapper already existing.
+    void SetupTalkHistoryTitleMarquee(void* bar) {
+        if (!bar) return;
+        void* title = SavedLogin::ReadObjectField(bar, "_title");
+        if (!title || !IsNativeObjectAlive(title)) return;
+        const auto titleKlass = Il2cppUtils::get_class_from_instance(title);
+        if (!titleKlass || !titleKlass->name) return;
+        if (strcmp(titleKlass->name, "SolisText") != 0 &&
+            strcmp(titleKlass->name, "TextMeshProUGUI") != 0) return;
+
+        static auto Component_get_transform = Il2cppUtils::GetMethod(
+                "UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
+        static auto Transform_get_parent = Il2cppUtils::GetMethod(
+                "UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_parent");
+        static auto get_anchorMin = Il2cppUtils::GetMethod(
+                "UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_anchorMin");
+        static auto get_anchorMax = Il2cppUtils::GetMethod(
+                "UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_anchorMax");
+        static auto get_pivot = Il2cppUtils::GetMethod(
+                "UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_pivot");
+        static auto get_anchoredPosition = Il2cppUtils::GetMethod(
+                "UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_anchoredPosition");
+        static auto get_sizeDelta = Il2cppUtils::GetMethod(
+                "UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_sizeDelta");
+        static auto get_rect = Il2cppUtils::GetMethod(
+                "UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_rect");
+        static auto set_anchoredPosition = Il2cppUtils::GetMethod(
+                "UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_anchoredPosition", {"UnityEngine.Vector2"});
+        if (!Component_get_transform || !Transform_get_parent || !get_anchorMin || !get_anchorMax ||
+            !get_pivot || !get_anchoredPosition || !get_sizeDelta || !get_rect || !set_anchoredPosition) return;
+
+        void* titleTr = Component_get_transform->Invoke<void*>(title);
+        if (!titleTr) return;
+        void* parentTr = Transform_get_parent->Invoke<void*>(titleTr);
+        if (!parentTr) return;
+        const std::string parentName = GetObjectName(parentTr);
+        // GetObjectName returns "" on failure, which must not be read as "not wrapped".
+        if (parentName.empty()) return;
+
+        if (parentName != TitleMarquee::kMaskName) {
+            // First time this title is seen: the wrapper does not exist yet.
+            const auto anchorMin = get_anchorMin->Invoke<UnityResolve::UnityType::Vector2>(titleTr);
+            const auto anchorMax = get_anchorMax->Invoke<UnityResolve::UnityType::Vector2>(titleTr);
+            const auto pivot = get_pivot->Invoke<UnityResolve::UnityType::Vector2>(titleTr);
+            const auto anchoredPosition = get_anchoredPosition->Invoke<UnityResolve::UnityType::Vector2>(titleTr);
+            const auto sizeDelta = get_sizeDelta->Invoke<UnityResolve::UnityType::Vector2>(titleTr);
+            const auto rect = get_rect->Invoke<UnityResolve::UnityType::Rect>(titleTr);
+
+            // Must be read before the title is reparented.
+            static auto Transform_GetSiblingIndex = Il2cppUtils::GetMethod(
+                    "UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "GetSiblingIndex");
+            const int siblingIndex = Transform_GetSiblingIndex ? Transform_GetSiblingIndex->Invoke<int>(titleTr) : -1;
+
+            void* go = CreateGameObject(TitleMarquee::kMaskName);
+            if (!go) return;
+            void* mask = AddComponentByType(go, "UnityEngine.UI.dll", "UnityEngine.UI", "RectMask2D");
+            if (!mask) return;
+            // RectMask2D's [RequireComponent(typeof(RectTransform))] creates the RectTransform; adding it directly crashes.
+            void* wrapperTr = GetGameObjectTransform(go);
+            if (!wrapperTr) return;
+
+            // Keep the card's layer so the mask is rendered by the same camera.
+            static auto Component_get_gameObject = Il2cppUtils::GetMethod(
+                    "UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_gameObject");
+            static auto GameObject_get_layer = Il2cppUtils::GetMethod(
+                    "UnityEngine.CoreModule.dll", "UnityEngine", "GameObject", "get_layer");
+            static auto GameObject_set_layer = Il2cppUtils::GetMethod(
+                    "UnityEngine.CoreModule.dll", "UnityEngine", "GameObject", "set_layer", {"System.Int32"});
+            if (Component_get_gameObject && GameObject_get_layer && GameObject_set_layer) {
+                void* titleGo = Component_get_gameObject->Invoke<void*>(title);
+                if (titleGo) {
+                    const int layer = GameObject_get_layer->Invoke<int>(titleGo);
+                    GameObject_set_layer->Invoke<void>(go, layer);
+                }
+            }
+
+            static auto Transform_SetParent = Il2cppUtils::GetMethod(
+                    "UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "SetParent",
+                    {"UnityEngine.Transform", "System.Boolean"});
+            static auto Transform_SetSiblingIndex = Il2cppUtils::GetMethod(
+                    "UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "SetSiblingIndex", {"System.Int32"});
+            static auto Transform_set_localScale = Il2cppUtils::GetMethod(
+                    "UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "set_localScale", {"UnityEngine.Vector3"});
+            if (!Transform_SetParent || !Transform_SetSiblingIndex || !Transform_set_localScale) return;
+
+            Transform_SetParent->Invoke<void>(wrapperTr, parentTr, false);
+            if (siblingIndex >= 0) Transform_SetSiblingIndex->Invoke<void>(wrapperTr, siblingIndex);
+
+            // Pad the mask 40 units vertically so RectMask2D does not clip 48pt descenders.
+            SetRectTransform(wrapperTr, anchorMin, anchorMax, pivot, anchoredPosition,
+                             UnityResolve::UnityType::Vector2(sizeDelta.x, sizeDelta.y + 40.0f));
+            Transform_set_localScale->Invoke<void>(wrapperTr, UnityResolve::UnityType::Vector3(1.0f, 1.0f, 1.0f));
+
+            if (mask) {
+                struct MarqueeVec2Int { int32_t x; int32_t y; };
+                static auto RectMask2D_set_softness = Il2cppUtils::GetMethod(
+                        "UnityEngine.UI.dll", "UnityEngine.UI", "RectMask2D", "set_softness", {"UnityEngine.Vector2Int"});
+                if (RectMask2D_set_softness) RectMask2D_set_softness->Invoke<void>(mask, MarqueeVec2Int{12, 0});
+            }
+
+            Transform_SetParent->Invoke<void>(titleTr, wrapperTr, false);
+            SetRectTransform(titleTr,
+                             UnityResolve::UnityType::Vector2(0.0f, 0.5f),
+                             UnityResolve::UnityType::Vector2(0.0f, 0.5f),
+                             UnityResolve::UnityType::Vector2(0.0f, 0.5f),
+                             UnityResolve::UnityType::Vector2(0.0f, 0.0f),
+                             UnityResolve::UnityType::Vector2(rect.fWidth, rect.fHeight));
+
+            static int wrapLogCount = 0;
+            if (wrapLogCount < 3) {
+                ++wrapLogCount;
+                Log::InfoFmt("[TitleMarquee] wrapped path=%s w=%.1f",
+                             GetUnityComponentPath(title).c_str(), rect.fWidth);
+            }
+        }
+
+        // Call History cards have no date label, so the title can use that free space:
+        // widen the mask when the right-side date is missing. Cards are recycled between
+        // modals, so this must run on every call, not only when the wrapper was created.
+        static auto Component_get_gameObject = Il2cppUtils::GetMethod(
+                "UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_gameObject");
+        static auto GameObject_get_activeSelf = Il2cppUtils::GetMethod(
+                "UnityEngine.CoreModule.dll", "UnityEngine", "GameObject", "get_activeSelf");
+        static auto TMP_get_text = Il2cppUtils::GetMethod(
+                "Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_text");
+        static auto set_sizeDelta = Il2cppUtils::GetMethod(
+                "UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_sizeDelta", {"UnityEngine.Vector2"});
+
+        void* wrapperTr = Transform_get_parent->Invoke<void*>(titleTr);
+        if (!wrapperTr) return;
+        void* wrapperParentTr = Transform_get_parent->Invoke<void*>(wrapperTr);
+        if (!wrapperParentTr) return;
+
+        // An unresolvable lookup must not shrink the title: keep the original width then.
+        bool dateVisible = true;
+        if (Component_get_gameObject && GameObject_get_activeSelf && TMP_get_text) {
+            void* dateText = SavedLogin::ReadObjectField(bar, "_arrivedTime");
+            if (!dateText || !IsNativeObjectAlive(dateText)) {
+                dateVisible = false;
+            } else {
+                void* dateGo = Component_get_gameObject->Invoke<void*>(dateText);
+                dateVisible = dateGo && GameObject_get_activeSelf->Invoke<bool>(dateGo);
+                if (dateVisible) {
+                    auto* dateStr = TMP_get_text->Invoke<Il2cppString*>(dateText);
+                    const std::string dateTextStr = dateStr ? dateStr->ToString() : std::string();
+                    dateVisible = dateTextStr.find_first_not_of(' ') != std::string::npos;
+                }
+            }
+        }
+
+        const float baseWidth = get_sizeDelta->Invoke<UnityResolve::UnityType::Vector2>(titleTr).x;
+        const float parentWidth = get_rect->Invoke<UnityResolve::UnityType::Rect>(wrapperParentTr).fWidth;
+        const auto wrapperPos = get_anchoredPosition->Invoke<UnityResolve::UnityType::Vector2>(wrapperTr);
+        const auto wrapperSize = get_sizeDelta->Invoke<UnityResolve::UnityType::Vector2>(wrapperTr);
+
+        float targetWidth = baseWidth;
+        if (!dateVisible) targetWidth = std::max(baseWidth, parentWidth - 2.0f * wrapperPos.x);
+
+        if (set_sizeDelta && std::fabs(targetWidth - wrapperSize.x) > 0.5f) {
+            set_sizeDelta->Invoke<void>(wrapperTr,
+                                        UnityResolve::UnityType::Vector2(targetWidth, wrapperSize.y));
+        }
+
+        static int widthLogCount = 0;
+        if (widthLogCount < 6) {
+            ++widthLogCount;
+            Log::InfoFmt("[TitleMarquee] date visible=%d width=%.1f parent=%.1f base=%.1f",
+                         dateVisible ? 1 : 0, targetWidth, parentWidth, baseWidth);
+        }
+
+        // Let the text render past the card bounds so it can be scrolled inside the mask.
+        static auto TMP_set_overflowMode = Il2cppUtils::GetMethod(
+                "Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_overflowMode", {"TMPro.TextOverflowModes"});
+        static auto TMP_get_preferredWidth = Il2cppUtils::GetMethod(
+                "Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_preferredWidth");
+        if (!TMP_set_overflowMode || !TMP_get_preferredWidth) return;
+        TMP_set_overflowMode->Invoke<void>(title, 0);
+        const float preferred = TMP_get_preferredWidth->Invoke<float>(title);
+
+        // The title's parent is now the wrapper, so its rect is the visible width.
+        const float width = get_rect->Invoke<UnityResolve::UnityType::Rect>(wrapperTr).fWidth;
+        const float overflow = preferred - width;
+
+        set_anchoredPosition->Invoke<void>(titleTr, UnityResolve::UnityType::Vector2(0.0f, 0.0f));
+
+        // Registry: purge dead entries, then update/add this title.
+        int found = -1;
+        for (size_t i = 0; i < TitleMarquee::entries.size();) {
+            void* target = TitleMarquee::entries[i].handle
+                    ? UnityResolve::Invoke<void*, uint32_t>("il2cpp_gchandle_get_target", TitleMarquee::entries[i].handle)
+                    : nullptr;
+            if (!target || !IsNativeObjectAlive(target)) {
+                if (TitleMarquee::entries[i].handle) {
+                    UnityResolve::Invoke<void, uint32_t>("il2cpp_gchandle_free", TitleMarquee::entries[i].handle);
+                }
+                TitleMarquee::entries.erase(TitleMarquee::entries.begin() + static_cast<std::ptrdiff_t>(i));
+                continue;
+            }
+            if (target == title && found < 0) found = static_cast<int>(i);
+            ++i;
+        }
+
+        if (overflow > 2.0f) {
+            const float now = GetRealtimeSinceStartup();
+            if (found >= 0) {
+                TitleMarquee::entries[found].overflow = overflow;
+                TitleMarquee::entries[found].startTime = now;
+                TitleMarquee::entries[found].lastX = 0.0f;
+            } else if (TitleMarquee::entries.size() < TitleMarquee::kMaxEntries) {
+                const auto handle = UnityResolve::Invoke<uint32_t, void*, bool>(
+                        "il2cpp_gchandle_new_weakref", title, false);
+                if (handle) {
+                    TitleMarquee::entries.push_back(TitleMarquee::Entry{handle, overflow, now, 0.0f});
+                }
+            }
+        } else if (found >= 0) {
+            if (TitleMarquee::entries[found].handle) {
+                UnityResolve::Invoke<void, uint32_t>("il2cpp_gchandle_free", TitleMarquee::entries[found].handle);
+            }
+            TitleMarquee::entries.erase(TitleMarquee::entries.begin() + static_cast<std::ptrdiff_t>(found));
+        }
+    }
+
+    // Per-frame tick: keep overflowing titles scrolling left, held at both ends.
+    void UpdateTalkHistoryTitleMarquees() {
+        if (TitleMarquee::entries.empty()) return;
+
+        static auto Time_get_frameCount = Il2cppUtils::GetMethod(
+                "UnityEngine.CoreModule.dll", "UnityEngine", "Time", "get_frameCount");
+        if (!Time_get_frameCount) return;
+        const int frame = Time_get_frameCount->Invoke<int>();
+        if (frame == TitleMarquee::lastFrame) return;
+        TitleMarquee::lastFrame = frame;
+
+        static auto Component_get_transform = Il2cppUtils::GetMethod(
+                "UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
+        static auto set_anchoredPosition = Il2cppUtils::GetMethod(
+                "UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_anchoredPosition", {"UnityEngine.Vector2"});
+        if (!Component_get_transform || !set_anchoredPosition) return;
+
+        const float now = GetRealtimeSinceStartup();
+        for (size_t i = 0; i < TitleMarquee::entries.size();) {
+            auto& entry = TitleMarquee::entries[i];
+            void* target = entry.handle
+                    ? UnityResolve::Invoke<void*, uint32_t>("il2cpp_gchandle_get_target", entry.handle)
+                    : nullptr;
+            if (!target || !IsNativeObjectAlive(target)) {
+                if (entry.handle) UnityResolve::Invoke<void, uint32_t>("il2cpp_gchandle_free", entry.handle);
+                TitleMarquee::entries.erase(TitleMarquee::entries.begin() + static_cast<std::ptrdiff_t>(i));
+                continue;
+            }
+
+            const float scroll = entry.overflow / TitleMarquee::kSpeed;
+            const float cycle = TitleMarquee::kHoldSeconds + scroll + TitleMarquee::kHoldSeconds;
+            const float t = std::fmod(now - entry.startTime, cycle);
+            float x;
+            if (t < TitleMarquee::kHoldSeconds) {
+                x = 0.0f;
+            } else if (t < TitleMarquee::kHoldSeconds + scroll) {
+                x = -entry.overflow * ((t - TitleMarquee::kHoldSeconds) / scroll);
+            } else {
+                x = -entry.overflow;
+            }
+
+            if (std::fabs(x - entry.lastX) > 0.05f) {
+                void* tr = Component_get_transform->Invoke<void*>(target);
+                if (tr) {
+                    set_anchoredPosition->Invoke<void>(tr, UnityResolve::UnityType::Vector2(x, 0.0f));
+                    entry.lastX = x;
+                }
+            }
+            ++i;
+        }
+    }
+
+    DEFINE_HOOK(void, TalkHistoryBar_SetTalkHistoryData, (void* self, void* message, void* method)) {
+        TalkHistoryBar_SetTalkHistoryData_Orig(self, message, method);
+        SetupTalkHistoryTitleMarquee(self);
+    }
+
+    DEFINE_HOOK(void, TalkHistoryBar_SetTelephoneHistoryData, (void* self, void* telephone, void* method)) {
+        TalkHistoryBar_SetTelephoneHistoryData_Orig(self, telephone, method);
+        SetupTalkHistoryTitleMarquee(self);
+    }
+
     DEFINE_HOOK(void, SolisQualityManager_Update, (void* self, void* method)) {
         TrackGraphicQualityManager(self);
         const int requested = GetRequestedGraphicQuality();
@@ -8149,6 +8452,11 @@ namespace HoshimiLocal::HookMain {
         ADD_HOOK(CodeTakeOverActionSheetView_SetEvent, Il2cppUtils::GetMethodPointer(
                 "Assembly-CSharp.dll", "Solis.Common.Account", "CodeTakeOverActionSheetView",
                 "SetEvent"));
+        // Issue #14: recycled chat-history cards -> set up the title marquee after each data set.
+        ADD_HOOK(TalkHistoryBar_SetTalkHistoryData, Il2cppUtils::GetMethodPointer(
+                "Assembly-CSharp.dll", "Solis.OutGame", "TalkHistoryBar", "SetTalkHistoryData"));
+        ADD_HOOK(TalkHistoryBar_SetTelephoneHistoryData, Il2cppUtils::GetMethodPointer(
+                "Assembly-CSharp.dll", "Solis.OutGame", "TalkHistoryBar", "SetTelephoneHistoryData"));
 
         // Fallback capture: the proto setters are tiny and may be inlined away, so snapshot the
         // sheet's own input callbacks as well. They are CLR names, so no arguments are listed.
