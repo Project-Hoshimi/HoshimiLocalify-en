@@ -2281,6 +2281,32 @@ namespace HoshimiLocal::HookMain {
         return true;
     }
 
+    // Issue #15: the photo print overlay spells 現像中 with one label per character
+    // (DevelopText1..3). Show "Developing" once in the middle label, unwrapped,
+    // and blank the outer two so the word is not split across the slots.
+    bool TryMakePhotoDevelopingText(void* textComponent, const std::string& origText, std::string* ret) {
+        if (!ret || !textComponent) return false;
+        if (origText != "現" && origText != "像" && origText != "中") return false;
+        const std::string path = GetUnityComponentPath(textComponent);
+        static const std::string kRoot = "PhotoDevelopRoot/DevelopTextRoot/DevelopText";
+        const size_t at = path.find(kRoot);
+        if (at == std::string::npos || at + kRoot.size() >= path.size()) return false;
+        const char slot = path[at + kRoot.size()];
+        if (slot != '2') {
+            if (slot != '1' && slot != '3') return false;
+            *ret = "";
+            return true;
+        }
+        auto klass = Il2cppUtils::get_class_from_instance(textComponent);
+        if (klass && klass->name &&
+            (strcmp(klass->name, "SolisText") == 0 || strcmp(klass->name, "TextMeshProUGUI") == 0)) {
+            static auto set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+            if (set_enableWordWrapping) set_enableWordWrapping->Invoke<void>(textComponent, false);
+        }
+        *ret = "Developing";
+        return true;
+    }
+
     // Set while FitLoveMessageBubble measures via GetPreferredValues, which
     // re-enters PopulateTextBackingArray; hooks must pass straight through.
     static thread_local bool loveMeasuring = false;
@@ -2922,6 +2948,7 @@ namespace HoshimiLocal::HookMain {
         const bool isLoveBubble = IsLoveMessageBubble(self);
         bool hasTrans = GetGenericTextJoinFix(origText, &transText, !isStory);
         if (TryMakeVenusRewardButtonText(self, origText, &transText)) hasTrans = true;
+        if (TryMakePhotoDevelopingText(self, origText, &transText)) hasTrans = true;
         TryFitCardNameText(self, origText, &transText, hasTrans);
         std::string finalStr = MakeLocalizedText(origText, transText, hasTrans);
 
@@ -2973,6 +3000,7 @@ namespace HoshimiLocal::HookMain {
         const bool isLoveBubble = IsLoveMessageBubble(self);
         bool hasTrans = GetGenericTextJoinFix(origText, &transText, !isStory);
         if (TryMakeVenusRewardButtonText(self, origText, &transText)) hasTrans = true;
+        if (TryMakePhotoDevelopingText(self, origText, &transText)) hasTrans = true;
         TryFitCardNameText(self, origText, &transText, hasTrans);
         std::string finalStr = MakeLocalizedText(origText, transText, hasTrans);
 
@@ -3023,6 +3051,7 @@ namespace HoshimiLocal::HookMain {
         const bool isLoveBubble = IsLoveMessageBubble(self);
         bool hasTrans = GetGenericTextJoinFix(origText, &transText, !isStory);
         if (TryMakeVenusRewardButtonText(self, origText, &transText)) hasTrans = true;
+        if (TryMakePhotoDevelopingText(self, origText, &transText)) hasTrans = true;
         TryFitCardNameText(self, origText, &transText, hasTrans);
         std::string finalStr = MakeLocalizedText(origText, transText, hasTrans);
 
@@ -3073,6 +3102,7 @@ namespace HoshimiLocal::HookMain {
         const bool isLoveBubble = IsLoveMessageBubble(self);
         bool hasTrans = GetGenericTextJoinFix(origText, &transText, !isStory);
         if (TryMakeVenusRewardButtonText(self, origText, &transText)) hasTrans = true;
+        if (TryMakePhotoDevelopingText(self, origText, &transText)) hasTrans = true;
         TryFitCardNameText(self, origText, &transText, hasTrans);
         std::string finalStr = MakeLocalizedText(origText, transText, hasTrans);
 
@@ -3124,6 +3154,7 @@ namespace HoshimiLocal::HookMain {
             std::string transText;
             bool hasTrans = GetGenericTextJoinFix(currText->ToString(), &transText);
             if (TryMakeVenusRewardButtonText(self, currText->ToString(), &transText)) hasTrans = true;
+            if (TryMakePhotoDevelopingText(self, currText->ToString(), &transText)) hasTrans = true;
             TryFitCardNameText(self, currText->ToString(), &transText, hasTrans);
             std::string finalStr = MakeLocalizedText(currText->ToString(), transText, hasTrans);
 
@@ -3189,6 +3220,7 @@ namespace HoshimiLocal::HookMain {
         const bool isStory = IsStoryDialogText(self, origText);
         bool hasTrans = GetGenericTextJoinFix(origText, &transText, !isStory);
         if (TryMakeVenusRewardButtonText(self, origText, &transText)) hasTrans = true;
+        if (TryMakePhotoDevelopingText(self, origText, &transText)) hasTrans = true;
         TryFitCardNameText(self, origText, &transText, hasTrans);
         std::string finalStr = MakeLocalizedText(origText, transText, hasTrans);
 
@@ -3247,6 +3279,7 @@ namespace HoshimiLocal::HookMain {
                     const bool isLoveBubble = IsLoveMessageBubble(self);
                     bool hasTrans = GetGenericTextJoinFix(origText, &transText, !isStory);
                     if (TryMakeVenusRewardButtonText(self, origText, &transText)) hasTrans = true;
+                    if (TryMakePhotoDevelopingText(self, origText, &transText)) hasTrans = true;
                     TryFitCardNameText(self, origText, &transText, hasTrans);
                     std::string finalStr = MakeLocalizedText(origText, transText, hasTrans);
 
