@@ -1761,6 +1761,115 @@ namespace HoshimiLocal::HookMain {
         busy = false;
     }
 
+    // Issue #20: the Interact Lv screen's three English labels overflow their
+    // boxes. Header title "LevelLabel" is a 134-wide centred box with
+    // characterSpacing 30 sized for JP; character-card name " Name" is a 40-tall
+    // right-anchored one-line box; card "EnjoyLevelText" is a 73-wide left-aligned
+    // box. Fix each with alignment/wrapping/autosize and geometry tweaks; the
+    // already-applied guards (width/sizeDelta.y at target) mark earlier work.
+    void FitCompanyEnjoyLabels(void* textComponent) {
+        if (!textComponent) return;
+        auto klass = Il2cppUtils::get_class_from_instance(textComponent);
+        if (!klass || !klass->name ||
+            (strcmp(klass->name, "SolisText") != 0 && strcmp(klass->name, "TextMeshProUGUI") != 0)) return;
+        const std::string objName = GetUnityObjectName(textComponent);
+        const bool isHeader = objName == "LevelLabel";
+        const bool isCardName = objName == " Name";
+        const bool isCardLevel = objName == "EnjoyLevelText";
+        if (!isHeader && !isCardName && !isCardLevel) return;
+        const std::string path = GetUnityComponentPath(textComponent);
+        if (isHeader) {
+            if (path.find("CompanyLevelView/GaugeRoot/InfoView/LevelLabel") == std::string::npos) return;
+        } else {
+            if (path.find("CompanyEnjoyCharacterListCell") == std::string::npos) return;
+            if (isCardName && path.find("/CharacterCell/ Name") == std::string::npos) return;
+            if (isCardLevel && path.find("/GaugeBack/EnjoyLevelText") == std::string::npos) return;
+        }
+
+        static auto get_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableAutoSizing");
+        if (!get_enableAutoSizing) return;
+        // Already autosizing: applied on an earlier set_text (get_fontSize returns the shrunk size once autosize runs).
+        if (get_enableAutoSizing->Invoke<bool>(textComponent)) return;
+
+        static thread_local bool busy = false;
+        if (busy) return;
+        busy = true;
+
+        static auto get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
+        static auto get_pivot = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_pivot");
+        static auto set_sizeDelta = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_sizeDelta", {"UnityEngine.Vector2"});
+        static auto set_anchoredPosition = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_anchoredPosition", {"UnityEngine.Vector2"});
+        static auto set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+        static auto set_alignment = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_alignment", {"TMPro.TextAlignmentOptions"});
+        static auto set_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMax", {"System.Single"});
+        static auto set_fontSizeMin = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMin", {"System.Single"});
+        static auto set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
+        static auto set_characterSpacing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_characterSpacing", {"System.Single"});
+        static auto get_characterSpacing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_characterSpacing");
+        static auto get_fontSize = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSize");
+        if (!get_transform || !get_pivot || !set_sizeDelta || !set_anchoredPosition ||
+            !set_enableWordWrapping || !set_alignment || !set_fontSizeMax || !set_fontSizeMin || !set_enableAutoSizing ||
+            !set_characterSpacing || !get_characterSpacing || !get_fontSize) {
+            busy = false;
+            return;
+        }
+
+        ImageDebugVector2 sd{};
+        if (!ReadRectTransformVec2(textComponent, true, &sd)) { busy = false; return; }
+        ImageDebugVector2 ap{};
+        if (!ReadRectTransformVec2(textComponent, false, &ap)) { busy = false; return; }
+
+        // Already applied (geometry guard from the spec).
+        if (isHeader && sd.x >= 279.5f) { busy = false; return; }
+        if (isCardName && sd.y >= 79.5f) { busy = false; return; }
+        if (isCardLevel && sd.x >= 119.5f) { busy = false; return; }
+
+        void* tr = get_transform->Invoke<void*>(textComponent);
+        if (!tr) { busy = false; return; }
+        const auto pivot = get_pivot->Invoke<UnityResolve::UnityType::Vector2>(tr);
+
+        const float design = get_fontSize->Invoke<float>(textComponent);
+        if (design <= 0.0f) { busy = false; return; }
+
+        if (isHeader) {
+            const float targetWidth = 280.0f;
+            const float centre = ap.x + sd.x * (0.5f - pivot.x);
+            set_sizeDelta->Invoke<void>(tr, UnityResolve::UnityType::Vector2(targetWidth, sd.y));
+            set_anchoredPosition->Invoke<void>(tr, UnityResolve::UnityType::Vector2(centre - targetWidth * (0.5f - pivot.x), ap.y));
+            set_characterSpacing->Invoke<void>(textComponent, 0.0f);
+            set_enableWordWrapping->Invoke<void>(textComponent, false);
+            set_alignment->Invoke<void>(textComponent, 4098);
+            set_fontSizeMax->Invoke<void>(textComponent, design);
+            set_fontSizeMin->Invoke<void>(textComponent, 14.0f);
+            set_enableAutoSizing->Invoke<void>(textComponent, true);
+        } else if (isCardName) {
+            set_sizeDelta->Invoke<void>(tr, UnityResolve::UnityType::Vector2(200.0f, 80.0f));
+            set_anchoredPosition->Invoke<void>(tr, UnityResolve::UnityType::Vector2(-12.0f, ap.y));
+            set_enableWordWrapping->Invoke<void>(textComponent, true);
+            set_alignment->Invoke<void>(textComponent, 4100);
+            set_fontSizeMax->Invoke<void>(textComponent, design);
+            set_fontSizeMin->Invoke<void>(textComponent, 20.0f);
+            set_enableAutoSizing->Invoke<void>(textComponent, true);
+        } else {
+            const float targetWidth = 120.0f;
+            set_sizeDelta->Invoke<void>(tr, UnityResolve::UnityType::Vector2(targetWidth, sd.y));
+            set_enableWordWrapping->Invoke<void>(textComponent, false);
+            set_alignment->Invoke<void>(textComponent, 4097);
+            set_fontSizeMax->Invoke<void>(textComponent, design);
+            set_fontSizeMin->Invoke<void>(textComponent, 12.0f);
+            set_enableAutoSizing->Invoke<void>(textComponent, true);
+        }
+
+        static int logCount = 0;
+        if (logCount < 6) {
+            ++logCount;
+            Log::InfoFmt("[CompanyEnjoyLabel] obj=%s path=%s sd=(%.1f,%.1f) ap=(%.1f,%.1f) pivot=%.2f design=%.2f spacing=%.1f",
+                         objName.c_str(), path.c_str(), sd.x, sd.y, ap.x, ap.y, pivot.x, design,
+                         get_characterSpacing->Invoke<float>(textComponent));
+        }
+        busy = false;
+    }
+
     // The game strips '\n' from some strings before showing them on one line
     // (story header title, character short profiles). Harmless for JP, but our
     // multi-line EN translations come out glued ("ActuallyWant"). Map each
@@ -2069,6 +2178,7 @@ namespace HoshimiLocal::HookMain {
         FitCallHistorySheetTitle(textComponent, text);
         FitOfficePointLabel(textComponent);
         FitSalaryActivityTitle(textComponent);
+        FitCompanyEnjoyLabels(textComponent);
         FitDeckSupportPhotoAbilityName(textComponent);
         FitDeckPhotoEditAbilityName(textComponent, text);
         if (!Config::debugMasterDbLog || !textComponent) return;
