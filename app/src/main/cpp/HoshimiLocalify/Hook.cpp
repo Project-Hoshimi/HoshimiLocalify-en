@@ -2744,35 +2744,37 @@ namespace HoshimiLocal::HookMain {
         const std::string path = GetUnityTransformPath(tr, 30);
         const bool match = path.find("DeckPhotoEditScreen") != std::string::npos &&
                            path.find("/Views/") != std::string::npos;
+        
+        // Capture design size the first time we see this instance, before any modification.
+        static auto get_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableAutoSizing");
+        static auto get_fontSize = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSize");
+        static auto get_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSizeMax");
+        float designSize = 0.0f;
+        if (get_enableAutoSizing && get_fontSizeMax && get_fontSize) {
+            if (get_enableAutoSizing->Invoke<bool>(textComponent)) {
+                designSize = get_fontSizeMax->Invoke<float>(textComponent);
+            } else {
+                designSize = get_fontSize->Invoke<float>(textComponent);
+            }
+        }
+        
         if (photoHeaderTitles.size() > 4096) photoHeaderTitles.clear();
-        photoHeaderTitles[textComponent] = {id, match, 0.0f};
+        photoHeaderTitles[textComponent] = {id, match, designSize};
         return match ? &photoHeaderTitles[textComponent] : nullptr;
     }
 
-    // Left edge (x) of a RectTransform in the parent's space, honouring anchors:
-    // parentLeft + anchorMin.x * parentWidth + anchoredPosition.x - pivot.x * width.
-    // parentLeft (-parentPivot.x * parentWidth) is identical for every sibling (one parent),
-    // so it cancels and is left out; the caller's reference frame is the same for all of them.
-    // width = rect width, or sizeDelta.x + (anchorMax.x - anchorMin.x) * parentWidth when stretched.
+    // Left edge (x) of a RectTransform in the parent's space.
+    // Formula: localPosition.x + rect.x (rect xMin = -pivot.x * width).
+    // All rects share the same parent, so they are directly comparable.
     bool ReadPhotoHeaderLeftEdge(void* rectTransform, void* parentTransform, float parentWidth, float* outLeft) {
         if (!rectTransform || !parentTransform || !outLeft) return false;
-        static auto get_pivot = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_pivot");
-        static auto get_anchorMin = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_anchorMin");
-        static auto get_anchorMax = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_anchorMax");
+        static auto get_localPosition = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_localPosition");
         static auto get_rect = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_rect");
-        if (!get_pivot || !get_anchorMin || !get_anchorMax || !get_rect) return false;
-        ImageDebugVector2 sd{};
-        ImageDebugVector2 ap{};
-        if (!ReadRectTransformVec2(rectTransform, true, &sd)) return false;
-        if (!ReadRectTransformVec2(rectTransform, false, &ap)) return false;
-        const auto pivot = get_pivot->Invoke<UnityResolve::UnityType::Vector2>(rectTransform);
-        const auto anchorMin = get_anchorMin->Invoke<UnityResolve::UnityType::Vector2>(rectTransform);
-        const auto anchorMax = get_anchorMax->Invoke<UnityResolve::UnityType::Vector2>(rectTransform);
-        const float rectW = get_rect->Invoke<UnityResolve::UnityType::Rect>(rectTransform).fWidth;
-        const float width = (std::fabs(anchorMin.x - anchorMax.x) > 0.001f)
-                                ? sd.x + (anchorMax.x - anchorMin.x) * parentWidth
-                                : rectW;
-        *outLeft = anchorMin.x * parentWidth + ap.x - pivot.x * width;
+        if (!get_localPosition || !get_rect) return false;
+        
+        const auto localPos = get_localPosition->Invoke<UnityResolve::UnityType::Vector3>(rectTransform);
+        const float rectX = get_rect->Invoke<UnityResolve::UnityType::Rect>(rectTransform).x;
+        *outLeft = localPos.x + rectX;
         return true;
     }
 
@@ -2845,7 +2847,7 @@ namespace HoshimiLocal::HookMain {
         if (!get_rect) return;
         const float parentWidth = get_rect->Invoke<UnityResolve::UnityType::Rect>(parent).fWidth;
 
-        // Title's width and pivot are needed for the log line only (left edge comes from the helper).
+        // Title's width, pivot, and anchors are needed for the log line only (left edge comes from the helper).
         const float titleWidth = get_rect->Invoke<UnityResolve::UnityType::Rect>(tr).fWidth;
         const float titlePivotX = get_pivot->Invoke<UnityResolve::UnityType::Vector2>(tr).x;
 
@@ -2863,7 +2865,6 @@ namespace HoshimiLocal::HookMain {
             if (!child || !IsNativeObjectAlive(child)) continue;
             const std::string name = GetUnityObjectName(child);
             if (name != "PowerLabel" && name != "SoloPower" && name != "ChangePower") continue;
-            if (child == tr) continue;
             float left = 0.0f;
             if (!ReadPhotoHeaderLeftEdge(child, parent, parentWidth, &left)) continue;
             float amx = 0.0f, amx2 = 0.0f;
@@ -2895,9 +2896,8 @@ namespace HoshimiLocal::HookMain {
         if (haveSolo && (!haveSibling || soloLeft < siblingLeft)) { siblingLeft = soloLeft; haveSibling = true; }
         if (haveChange && (!haveSibling || changeLeft < siblingLeft)) { siblingLeft = changeLeft; haveSibling = true; }
 
-        const float currentSize = get_fontSize->Invoke<float>(textComponent);
-        if (info->designSize <= 1.0f) info->designSize = currentSize; // capture once per instance
         const float design = info->designSize;
+        const float currentSize = get_fontSize->Invoke<float>(textComponent);
 
         if (!haveSibling) {
             // Sibling geometry unreadable: TMP auto-size, 50%–100% of the design size.
@@ -2946,12 +2946,14 @@ namespace HoshimiLocal::HookMain {
         static int logCount = 0;
         if (logCount < 40 && logged.insert(textComponent).second) {
             ++logCount;
-            Log::InfoFmt("[PhotoHeader] title left=%.1f w=%.1f pivotX=%.2f aMin=%.2f aMax=%.2f | powerLeft=%.1f aMin=%.2f aMax=%.2f | soloLeft=%.1f aMin=%.2f aMax=%.2f | changeLeft=%.1f aMin=%.2f aMax=%.2f | parentW=%.1f | available=%.1f preferred=%.1f design=%.1f fontSize=%.1f",
+            static auto get_alignment = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_alignment");
+            const int alignment = (get_alignment && textComponent) ? get_alignment->Invoke<int>(textComponent) : -1;
+            Log::InfoFmt("[PhotoHeader] title left=%.1f w=%.1f pivotX=%.2f aMin=%.2f aMax=%.2f | powerLeft=%.1f aMin=%.2f aMax=%.2f | soloLeft=%.1f aMin=%.2f aMax=%.2f | changeLeft=%.1f aMin=%.2f aMax=%.2f | parentW=%.1f | available=%.1f preferred=%.1f design=%.1f fontSize=%.1f align=%d",
                          titleLeft, titleWidth, titlePivotX, titleAnchorMinX, titleAnchorMaxX,
                          powerLeft, powerAnchorMinX, powerAnchorMaxX,
                          soloLeft, soloAnchorMinX, soloAnchorMaxX,
                          changeLeft, changeAnchorMinX, changeAnchorMaxX,
-                         parentWidth, available, preferredWidth, design, newSize);
+                         parentWidth, available, preferredWidth, design, newSize, alignment);
         }
     }
 
