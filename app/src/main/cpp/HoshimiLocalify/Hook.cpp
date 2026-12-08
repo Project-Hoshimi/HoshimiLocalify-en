@@ -2773,7 +2773,7 @@ namespace HoshimiLocal::HookMain {
         if (!get_localPosition || !get_rect) return false;
         
         const auto localPos = get_localPosition->Invoke<UnityResolve::UnityType::Vector3>(rectTransform);
-        const float rectX = get_rect->Invoke<UnityResolve::UnityType::Rect>(rectTransform).x;
+        const float rectX = get_rect->Invoke<UnityResolve::UnityType::Rect>(rectTransform).fX;
         *outLeft = localPos.x + rectX;
         return true;
     }
