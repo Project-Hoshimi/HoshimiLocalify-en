@@ -1826,9 +1826,10 @@ namespace HoshimiLocal::HookMain {
         static auto set_characterSpacing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_characterSpacing", {"System.Single"});
         static auto get_characterSpacing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_characterSpacing");
         static auto get_fontSize = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSize");
+        static auto set_lineSpacing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_lineSpacing", {"System.Single"});
         if (!get_transform || !get_pivot || !set_sizeDelta || !set_anchoredPosition ||
             !set_enableWordWrapping || !set_alignment || !set_fontSizeMax || !set_fontSizeMin || !set_enableAutoSizing ||
-            !set_characterSpacing || !get_characterSpacing || !get_fontSize) {
+            !set_characterSpacing || !get_characterSpacing || !get_fontSize || !set_lineSpacing) {
             busy = false;
             return;
         }
@@ -1844,7 +1845,7 @@ namespace HoshimiLocal::HookMain {
         if (isPointLabel && sd.x >= 259.5f && get_enableAutoSizing->Invoke<bool>(textComponent) && get_characterSpacing->Invoke<float>(textComponent) <= 0.5f) { busy = false; return; }
         if (isCardName && sd.y >= 89.5f) { busy = false; return; }
         if (isCardLevel && sd.x >= 119.5f) { busy = false; return; }
-        if (isMissionTitle && sd.y >= 104.5f) { busy = false; return; }
+        if (isMissionTitle && sd.y >= 89.5f) { busy = false; return; }
 
         void* tr = get_transform->Invoke<void*>(textComponent);
         if (!tr) { busy = false; return; }
@@ -1902,10 +1903,12 @@ namespace HoshimiLocal::HookMain {
         } else if (isMissionTitle) {
             // Keep the box's left edge where it is (pivot-aware) and end it
             // left of the tower icon: width 225. Long titles wrap onto two
-            // lines: height 105 centred on y = 82.5 (word wrapping on).
+            // lines: height 90 centred on y = 83 with -30 line spacing
+            // (word wrapping on).
             const float leftEdge = ap.x - sd.x * pivot.x;
-            set_sizeDelta->Invoke<void>(tr, UnityResolve::UnityType::Vector2(225.0f, 105.0f));
-            set_anchoredPosition->Invoke<void>(tr, UnityResolve::UnityType::Vector2(leftEdge + 225.0f * pivot.x, 82.5f - 105.0f * (0.5f - pivot.y)));
+            set_sizeDelta->Invoke<void>(tr, UnityResolve::UnityType::Vector2(225.0f, 90.0f));
+            set_anchoredPosition->Invoke<void>(tr, UnityResolve::UnityType::Vector2(leftEdge + 225.0f * pivot.x, 83.0f - 90.0f * (0.5f - pivot.y)));
+            set_lineSpacing->Invoke<void>(textComponent, -30.0f);
             set_characterSpacing->Invoke<void>(textComponent, 0.0f);
             set_enableWordWrapping->Invoke<void>(textComponent, true);
             set_alignment->Invoke<void>(textComponent, 4097);
