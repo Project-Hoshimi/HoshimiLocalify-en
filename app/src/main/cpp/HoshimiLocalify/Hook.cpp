@@ -2933,8 +2933,6 @@ namespace HoshimiLocal::HookMain {
         if (haveSolo && (!haveSibling || soloLeft < siblingLeft)) { siblingLeft = soloLeft; haveSibling = true; }
         if (haveChange && (!haveSibling || changeLeft < siblingLeft)) { siblingLeft = changeLeft; haveSibling = true; }
 
-        const float design = info->designSize;
-
         if (!haveSibling) {
             // Sibling geometry unreadable: TMP auto-size, 50%–100% of the design size.
             static std::unordered_set<void*> logged;
