@@ -2271,6 +2271,40 @@ namespace HoshimiLocal::HookMain {
         return get_cellSize->Invoke<UnityResolve::UnityType::Vector2>(grid).x;
     }
 
+    // The "Type" group's options container ("RetocuhOptions" (sic), path ".../FilterGroup/RetouchRoot/RetocuhOptions")
+    // ships a 321-wide GridLayoutGroup cell, which shrinks its labels although the row has room for
+    // two 460-wide cells ("AbilityOptions" already uses 460). Widen it to 460 once, height unchanged.
+    // Returns the effective (possibly widened) cell width.
+    constexpr float kFilterSheetTypeCellWidenedWidth = 460.0f;
+    float WidenFilterSheetTypeCellIfNeeded(void* containerTransform) {
+        float cellWidth = ReadFilterSheetCellWidth(containerTransform);
+        if (cellWidth <= 1.0f) return cellWidth;
+        if (std::fabs(cellWidth - kFilterSheetTypeCellWidenedWidth) < 0.01f) return cellWidth;
+
+        const std::string containerName = GetUnityObjectName(containerTransform);
+        if (containerName != "RetocuhOptions") return cellWidth;
+        const std::string path = GetUnityTransformPath(containerTransform, 30);
+        if (path.find("FilterGroup") == std::string::npos) return cellWidth;
+
+        static auto get_gameObject = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_gameObject");
+        static auto getComponent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "GameObject", "GetComponent", {"System.Type"});
+        static auto get_cellSize = Il2cppUtils::GetMethod("UnityEngine.UI.dll", "UnityEngine.UI", "GridLayoutGroup", "get_cellSize");
+        static auto set_cellSize = Il2cppUtils::GetMethod("UnityEngine.UI.dll", "UnityEngine.UI", "GridLayoutGroup", "set_cellSize", {"UnityEngine.UI", "UnityEngine.Vector2"});
+        static UnityResolve::Class* gridClass = Il2cppUtils::GetClass("UnityEngine.UI.dll", "UnityEngine.UI", "GridLayoutGroup");
+        if (!get_gameObject || !getComponent || !get_cellSize || !set_cellSize || !gridClass || !containerTransform) return cellWidth;
+
+        void* go = get_gameObject->Invoke<void*>(containerTransform);
+        if (!go) return cellWidth;
+        void* grid = getComponent->Invoke<void*>(go, gridClass->GetType());
+        if (!grid || !IsNativeObjectAlive(grid)) return cellWidth;
+
+        const auto oldSize = get_cellSize->Invoke<UnityResolve::UnityType::Vector2>(grid);
+        set_cellSize->Invoke<void>(grid, UnityResolve::UnityType::Vector2(kFilterSheetTypeCellWidenedWidth, oldSize.y));
+        Log::InfoFmt("[FilterSheetCell] path=%s widened Type cell %.1f -> %.1f",
+                     path.c_str(), oldSize.x, kFilterSheetTypeCellWidenedWidth);
+        return kFilterSheetTypeCellWidenedWidth;
+    }
+
     // Number of cells the container actually puts in its first row.
     int ReadFilterSheetColumnCount(void* containerTransform) {
         static auto get_childCount = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_childCount");
@@ -2352,7 +2386,7 @@ namespace HoshimiLocal::HookMain {
         }
 
         const int columns = ReadFilterSheetColumnCount(containerTr);
-        float cellWidth = ReadFilterSheetCellWidth(containerTr);
+        float cellWidth = WidenFilterSheetTypeCellIfNeeded(containerTr);
         const char* layoutName = cellWidth > 1.0f ? "GridLayoutGroup" : "none";
         if (cellWidth <= 1.0f) {
             const float containerWidth = GetTextRectWidth(containerTr);
