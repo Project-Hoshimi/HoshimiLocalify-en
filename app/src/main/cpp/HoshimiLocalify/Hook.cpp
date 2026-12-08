@@ -1763,8 +1763,10 @@ namespace HoshimiLocal::HookMain {
 
     // Issue #20: the Interact Lv screen's three English labels overflow their
     // boxes. Header title "LevelLabel" is a 134-wide centred box with
-    // characterSpacing 30 sized for JP; character-card name " Name" is a 40-tall
-    // right-anchored one-line box; card "EnjoyLevelText" is a 73-wide left-aligned
+    // characterSpacing 30 sized for JP; character-card name " Name" sits under
+    // the card's top-right corner icon in a 40-tall right-anchored one-line box,
+    // so it gets a taller box below the icon, centred between the portrait and
+    // the right edge; card "EnjoyLevelText" is a 73-wide left-aligned
     // box. Fix each with alignment/wrapping/autosize and geometry tweaks; the
     // already-applied guards (width/sizeDelta.y at target) mark earlier work.
     void FitCompanyEnjoyLabels(void* textComponent) {
@@ -1821,7 +1823,7 @@ namespace HoshimiLocal::HookMain {
 
         // Already applied (geometry guard from the spec).
         if (isHeader && sd.x >= 279.5f) { busy = false; return; }
-        if (isCardName && sd.y >= 79.5f) { busy = false; return; }
+        if (isCardName && sd.y >= 89.5f) { busy = false; return; }
         if (isCardLevel && sd.x >= 119.5f) { busy = false; return; }
 
         void* tr = get_transform->Invoke<void*>(textComponent);
@@ -1843,10 +1845,10 @@ namespace HoshimiLocal::HookMain {
             set_fontSizeMin->Invoke<void>(textComponent, 14.0f);
             set_enableAutoSizing->Invoke<void>(textComponent, true);
         } else if (isCardName) {
-            set_sizeDelta->Invoke<void>(tr, UnityResolve::UnityType::Vector2(200.0f, 80.0f));
-            set_anchoredPosition->Invoke<void>(tr, UnityResolve::UnityType::Vector2(-12.0f, ap.y));
+            set_sizeDelta->Invoke<void>(tr, UnityResolve::UnityType::Vector2(186.0f, 90.0f));
+            set_anchoredPosition->Invoke<void>(tr, UnityResolve::UnityType::Vector2(-22.0f, -100.0f));
             set_enableWordWrapping->Invoke<void>(textComponent, true);
-            set_alignment->Invoke<void>(textComponent, 4100);
+            set_alignment->Invoke<void>(textComponent, 4098);
             set_fontSizeMax->Invoke<void>(textComponent, design);
             set_fontSizeMin->Invoke<void>(textComponent, 20.0f);
             set_enableAutoSizing->Invoke<void>(textComponent, true);
