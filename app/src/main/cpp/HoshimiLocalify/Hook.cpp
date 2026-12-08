@@ -1781,10 +1781,16 @@ namespace HoshimiLocal::HookMain {
         const bool isCardName = objName == " Name";
         const bool isCardLevel = objName == "EnjoyLevelText";
         const bool isPointLabel = objName == "PointLabel";
-        if (!isHeader && !isCardName && !isCardLevel && !isPointLabel) return;
+        const bool isMissionTitle = objName == "Title";
+        if (!isHeader && !isCardName && !isCardLevel && !isPointLabel && !isMissionTitle) return;
         const std::string path = GetUnityComponentPath(textComponent);
         if (isHeader) {
             if (path.find("CompanyLevelView/GaugeRoot/InfoView/LevelLabel") == std::string::npos) return;
+        } else if (isMissionTitle) {
+            // Performance task card title: long EN titles run over the card's
+            // right-side tower icon; shrink the box to the text area.
+            if (path.find("CompanyTrustMissionListCell") == std::string::npos) return;
+            if (path.size() < 17 || path.compare(path.size() - 17, 17, "/Button/Title") != 0) return;
         } else if (isPointLabel) {
             if (path.find("CompanyLevelView/GaugeRoot/InfoView/PointLabel") == std::string::npos) return;
         } else {
@@ -1798,7 +1804,9 @@ namespace HoshimiLocal::HookMain {
         // Already autosizing → skip card targets (applied on an earlier set_text).
         // Badge targets (header, point label) must re-apply even when autosizing is
         // on, because the game can reset characterSpacing / autosize between passes.
-        if (!isHeader && !isPointLabel) {
+        // The mission-title target keeps its width guard instead: the prefab ships
+        // with autosize already on, so that flag cannot signal "already applied".
+        if (!isHeader && !isPointLabel && !isMissionTitle) {
             if (get_enableAutoSizing->Invoke<bool>(textComponent)) return;
         }
 
@@ -1836,6 +1844,7 @@ namespace HoshimiLocal::HookMain {
         if (isPointLabel && sd.x >= 259.5f && get_enableAutoSizing->Invoke<bool>(textComponent) && get_characterSpacing->Invoke<float>(textComponent) <= 0.5f) { busy = false; return; }
         if (isCardName && sd.y >= 89.5f) { busy = false; return; }
         if (isCardLevel && sd.x >= 119.5f) { busy = false; return; }
+        if (isMissionTitle && sd.x <= 225.5f) { busy = false; return; }
 
         void* tr = get_transform->Invoke<void*>(textComponent);
         if (!tr) { busy = false; return; }
@@ -1846,6 +1855,7 @@ namespace HoshimiLocal::HookMain {
         // so re-reads after the first application see a smaller value.
         static float cachedHeaderDesign = 0.0f;
         static float cachedPointDesign = 0.0f;
+        static float cachedMissionDesign = 0.0f;
         float design = rawDesign;
         if (isHeader) {
             if (cachedHeaderDesign <= 0.0f && rawDesign > 0.0f) cachedHeaderDesign = rawDesign;
@@ -1853,6 +1863,9 @@ namespace HoshimiLocal::HookMain {
         } else if (isPointLabel) {
             if (cachedPointDesign <= 0.0f && rawDesign > 0.0f) cachedPointDesign = rawDesign;
             design = cachedPointDesign;
+        } else if (isMissionTitle) {
+            if (cachedMissionDesign <= 0.0f && rawDesign > 0.0f) cachedMissionDesign = rawDesign;
+            design = cachedMissionDesign;
         }
         if (design <= 0.0f) { busy = false; return; }
 
@@ -1885,6 +1898,17 @@ namespace HoshimiLocal::HookMain {
             set_alignment->Invoke<void>(textComponent, 4098);
             set_fontSizeMax->Invoke<void>(textComponent, design);
             set_fontSizeMin->Invoke<void>(textComponent, 20.0f);
+            set_enableAutoSizing->Invoke<void>(textComponent, true);
+        } else if (isMissionTitle) {
+            // Keep the box's left edge where it is (pivot-aware) and end it
+            // left of the tower icon: width 225, y and anchoredPosition.y kept.
+            const float leftEdge = ap.x - sd.x * pivot.x;
+            set_sizeDelta->Invoke<void>(tr, UnityResolve::UnityType::Vector2(225.0f, sd.y));
+            set_anchoredPosition->Invoke<void>(tr, UnityResolve::UnityType::Vector2(leftEdge + 225.0f * pivot.x, ap.y));
+            set_enableWordWrapping->Invoke<void>(textComponent, false);
+            set_alignment->Invoke<void>(textComponent, 4097);
+            set_fontSizeMax->Invoke<void>(textComponent, design);
+            set_fontSizeMin->Invoke<void>(textComponent, 24.0f);
             set_enableAutoSizing->Invoke<void>(textComponent, true);
         } else {
             const float targetWidth = 120.0f;
