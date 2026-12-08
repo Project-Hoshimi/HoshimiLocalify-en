@@ -2197,13 +2197,21 @@ namespace HoshimiLocal::HookMain {
         }
     }
 
+    // Sets the guarded flag for its lifetime and clears it on every exit path (early returns included).
+    struct ScopedThreadFlag {
+        bool& flag;
+        explicit ScopedThreadFlag(bool& f) : flag(f) { flag = true; }
+        ~ScopedThreadFlag() { flag = false; }
+        ScopedThreadFlag(const ScopedThreadFlag&) = delete;
+        ScopedThreadFlag& operator=(const ScopedThreadFlag&) = delete;
+    };
+
     // Setting rect sizes can trigger layout / TMP dimension changes, so keep it non-reentrant.
     void ApplyFilterSheetButtonPair(void* textComponent) {
         static thread_local bool busy = false;
         if (busy) return;
-        busy = true;
+        ScopedThreadFlag busyGuard(busy);
         ApplyFilterSheetButtonPairImpl(textComponent);
-        busy = false;
     }
 
     // Checkbox / radio labels are laid out by a GridLayoutGroup (or a row layout) that sizes each
@@ -2215,8 +2223,38 @@ namespace HoshimiLocal::HookMain {
     constexpr float kFilterSheetCellLabelRightMargin = 8.0f;      // breathing room inside the cell
     constexpr float kFilterSheetCellLabelMinScale = 0.55f;
 
-    // Set while measuring the preferred width: TMP re-enters PopulateTextBackingArray from there.
-    static thread_local bool filterSheetMeasuring = false;
+    // Set while measuring one label's preferred width: TMP re-enters PopulateTextBackingArray
+    // from there, and only that label's call is skipped.
+    static thread_local void* filterSheetMeasuringComponent = nullptr;
+
+    // Previous behaviour for a checkbox / radio label the cell fit cannot size: TMP auto-size
+    // from 50% to 100% of the design size, on one line.
+    void ApplyFilterSheetCellLabelFallback(void* textComponent, float design) {
+        static auto set_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMax", {"System.Single"});
+        static auto get_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSizeMax");
+        static auto set_fontSizeMin = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMin", {"System.Single"});
+        static auto get_fontSizeMin = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSizeMin");
+        static auto get_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableAutoSizing");
+        static auto set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
+        static auto get_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableWordWrapping");
+        static auto set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+        if (!textComponent || design <= 1.0f) return;
+        if (!set_fontSizeMax || !get_fontSizeMax || !set_fontSizeMin || !get_fontSizeMin || !get_enableAutoSizing ||
+            !set_enableAutoSizing || !get_enableWordWrapping || !set_enableWordWrapping) return;
+
+        if (get_enableWordWrapping->Invoke<bool>(textComponent)) {
+            set_enableWordWrapping->Invoke<void>(textComponent, false);
+        }
+        if (std::fabs(get_fontSizeMax->Invoke<float>(textComponent) - design) > 0.01f) {
+            set_fontSizeMax->Invoke<void>(textComponent, design);
+        }
+        if (std::fabs(get_fontSizeMin->Invoke<float>(textComponent) - design * 0.5f) > 0.01f) {
+            set_fontSizeMin->Invoke<void>(textComponent, design * 0.5f);
+        }
+        if (!get_enableAutoSizing->Invoke<bool>(textComponent)) {
+            set_enableAutoSizing->Invoke<void>(textComponent, true);
+        }
+    }
 
     // GridLayoutGroup.cellSize of the options container, or 0 when the container has none.
     float ReadFilterSheetCellWidth(void* containerTransform) {
@@ -2255,7 +2293,7 @@ namespace HoshimiLocal::HookMain {
     // Runs after the translated text has been set, so the preferred width is measured on it.
     void FitFilterSheetCellLabel(void* textComponent, FilterSheetLabelInfo* info) {
         if (!textComponent || !info || !info->isCellLabel) return;
-        if (filterSheetMeasuring) return;
+        if (filterSheetMeasuringComponent == textComponent) return;
 
         static thread_local bool busy = false;
         if (busy) return;
@@ -2278,15 +2316,19 @@ namespace HoshimiLocal::HookMain {
             static int logged = 0;
             if (logged < 1) {
                 ++logged;
-                Log::InfoFmt("[FilterSheetCell] preferredWidth method missing; labels left unchanged");
+                Log::InfoFmt("[FilterSheetCell] preferredWidth method missing; using TMP auto-size");
             }
+            ApplyFilterSheetCellLabelFallback(textComponent, design);
             return;
         }
 
-        busy = true;
+        ScopedThreadFlag busyGuard(busy);
 
         void* labelTr = get_transform->Invoke<void*>(textComponent);
-        if (!labelTr) { busy = false; return; }
+        if (!labelTr) {
+            ApplyFilterSheetCellLabelFallback(textComponent, design);
+            return;
+        }
 
         // Walk up to the cell: Checkbox(Clone) / RadioButton(Clone) / CharacterCheckbox(Clone).
         void* cellTr = nullptr;
@@ -2300,12 +2342,12 @@ namespace HoshimiLocal::HookMain {
             current = get_parent->Invoke<void*>(current);
         }
         if (!cellTr) {
-            busy = false;
+            ApplyFilterSheetCellLabelFallback(textComponent, design);
             return;
         }
         void* containerTr = get_parent->Invoke<void*>(cellTr);
         if (!containerTr) {
-            busy = false;
+            ApplyFilterSheetCellLabelFallback(textComponent, design);
             return;
         }
 
@@ -2317,10 +2359,10 @@ namespace HoshimiLocal::HookMain {
             if (columns <= 0 || containerWidth <= 1.0f) {
                 static std::unordered_set<void*> loggedUnknown;
                 if (loggedUnknown.size() < 40 && loggedUnknown.insert(containerTr).second) {
-                    Log::InfoFmt("[FilterSheetCell] path=%s no cell size (layout=%s cols=%d rectW=%.1f); label unchanged",
+                    Log::InfoFmt("[FilterSheetCell] path=%s no cell size (layout=%s cols=%d rectW=%.1f); using TMP auto-size",
                                  GetUnityTransformPath(containerTr, 30).c_str(), layoutName, columns, containerWidth);
                 }
-                busy = false;
+                ApplyFilterSheetCellLabelFallback(textComponent, design);
                 return;
             }
             cellWidth = containerWidth / (float)columns;
@@ -2342,7 +2384,7 @@ namespace HoshimiLocal::HookMain {
         }
 
         if (available <= 5.0f) {
-            busy = false;
+            ApplyFilterSheetCellLabelFallback(textComponent, design);
             return;
         }
 
@@ -2359,12 +2401,12 @@ namespace HoshimiLocal::HookMain {
         }
 
         float preferredWidth = 0.0f;
-        filterSheetMeasuring = true;
+        filterSheetMeasuringComponent = textComponent;
         preferredWidth = get_preferredWidth->Invoke<float>(textComponent);
-        filterSheetMeasuring = false;
+        filterSheetMeasuringComponent = nullptr;
 
         if (preferredWidth <= 1.0f) {
-            busy = false;
+            ApplyFilterSheetCellLabelFallback(textComponent, design);
             return;
         }
 
@@ -2375,8 +2417,6 @@ namespace HoshimiLocal::HookMain {
         if (std::fabs(get_fontSize->Invoke<float>(textComponent) - newSize) > 0.01f) {
             set_fontSize->Invoke<void>(textComponent, newSize);
         }
-
-        busy = false;
     }
 
     // Runs the cell-label fit when a text hook returns, on every exit path, after the setter.
@@ -2416,12 +2456,6 @@ namespace HoshimiLocal::HookMain {
                 ++logCount;
                 Log::InfoFmt("[FilterSheetLabel] %s size=%.1f", GetUnityComponentPath(textComponent).c_str(), info->designSize);
             }
-        } else if (info->isCellLabel) {
-            // A pooled label can come back at its prefab size; the design size is the upper bound.
-            const float current = get_enableAutoSizing->Invoke<bool>(textComponent)
-                                      ? get_fontSizeMax->Invoke<float>(textComponent)
-                                      : get_fontSize->Invoke<float>(textComponent);
-            if (current > info->designSize) info->designSize = current;
         }
 
         const float design = info->designSize;
@@ -3675,7 +3709,7 @@ namespace HoshimiLocal::HookMain {
     DEFINE_HOOK(void, TMP_Text_PopulateTextBackingArray, (void* self, UnityResolve::UnityType::String* text, int start, int length)) {
         DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         FilterSheetCellLabelOnExit filterSheetCellLabelOnExit{self};
-        if (!text || loveMeasuring || filterSheetMeasuring) {
+        if (!text || loveMeasuring || filterSheetMeasuringComponent == self) {
             return TMP_Text_PopulateTextBackingArray_Orig(self, text, start, length);
         }
 
