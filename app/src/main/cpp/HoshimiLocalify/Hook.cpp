@@ -2945,7 +2945,7 @@ namespace HoshimiLocal::HookMain {
             return;
         }
 
-        const float currentSize = get_fontSize->Invoke<float>(textComponent);
+        const float entrySize = get_fontSize->Invoke<float>(textComponent);
         const float available = siblingLeft - titleLeft - 16.0f;
         if (available <= 1.0f) {
             ApplyPhotoHeaderTitleFallback(textComponent, design);
@@ -2959,7 +2959,7 @@ namespace HoshimiLocal::HookMain {
         if (get_enableAutoSizing->Invoke<bool>(textComponent)) {
             set_enableAutoSizing->Invoke<void>(textComponent, false);
         }
-        if (std::fabs(currentSize - design) > 0.01f) {
+        if (std::fabs(entrySize - design) > 0.01f) {
             set_fontSize->Invoke<void>(textComponent, design);
         }
 
@@ -2973,22 +2973,22 @@ namespace HoshimiLocal::HookMain {
         if (scale > 1.0f) scale = 1.0f;
         if (scale < 0.5f) scale = 0.5f;
         const float newSize = design * scale;
-        if (std::fabs(currentSize - newSize) > 0.01f) {
-            set_fontSize->Invoke<void>(textComponent, newSize);
-        }
+        // The font is at the design size right now, so compare against that: the size read at
+        // entry is stale (it is the fitted size of the previous run) and must not gate the set.
+        set_fontSize->Invoke<void>(textComponent, newSize);
+        const float finalSize = get_fontSize->Invoke<float>(textComponent);
 
-        static std::unordered_set<void*> logged;
         static int logCount = 0;
-        if (logCount < 40 && logged.insert(textComponent).second) {
+        if (logCount < 60) {
             ++logCount;
             static auto get_alignment = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_alignment");
             const int alignment = (get_alignment && textComponent) ? get_alignment->Invoke<int>(textComponent) : -1;
-            Log::InfoFmt("[PhotoHeader] title left=%.1f w=%.1f pivotX=%.2f aMin=%.2f aMax=%.2f | powerLeft=%.1f aMin=%.2f aMax=%.2f | soloLeft=%.1f aMin=%.2f aMax=%.2f | changeLeft=%.1f aMin=%.2f aMax=%.2f | parentW=%.1f | available=%.1f preferred=%.1f design=%.1f fontSize=%.1f align=%d",
+            Log::InfoFmt("[PhotoHeader] title left=%.1f w=%.1f pivotX=%.2f aMin=%.2f aMax=%.2f | powerLeft=%.1f aMin=%.2f aMax=%.2f | soloLeft=%.1f aMin=%.2f aMax=%.2f | changeLeft=%.1f aMin=%.2f aMax=%.2f | parentW=%.1f | available=%.1f preferred=%.1f design=%.1f entrySize=%.1f fontSize=%.1f finalSize=%.1f align=%d",
                          titleLeft, titleWidth, titlePivotX, titleAnchorMinX, titleAnchorMaxX,
                          powerLeft, powerAnchorMinX, powerAnchorMaxX,
                          soloLeft, soloAnchorMinX, soloAnchorMaxX,
                          changeLeft, changeAnchorMinX, changeAnchorMaxX,
-                         parentWidth, available, preferredWidth, design, newSize, alignment);
+                         parentWidth, available, preferredWidth, design, entrySize, newSize, finalSize, alignment);
         }
     }
 
