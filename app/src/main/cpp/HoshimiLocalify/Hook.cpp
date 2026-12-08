@@ -1790,7 +1790,8 @@ namespace HoshimiLocal::HookMain {
             // Performance task card title: long EN titles run over the card's
             // right-side tower icon; shrink the box to the text area.
             if (path.find("CompanyTrustMissionListCell") == std::string::npos) return;
-            if (path.size() < 17 || path.compare(path.size() - 17, 17, "/Button/Title") != 0) return;
+            static const std::string kMissionTitleSuffix = "/Button/Title";
+            if (path.size() < kMissionTitleSuffix.size() || path.compare(path.size() - kMissionTitleSuffix.size(), kMissionTitleSuffix.size(), kMissionTitleSuffix) != 0) return;
         } else if (isPointLabel) {
             if (path.find("CompanyLevelView/GaugeRoot/InfoView/PointLabel") == std::string::npos) return;
         } else {
