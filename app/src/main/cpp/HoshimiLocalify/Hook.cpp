@@ -2778,6 +2778,39 @@ namespace HoshimiLocal::HookMain {
         return true;
     }
 
+    // Same rule GetPhotoHeaderTitleInfo uses to capture the design size: fontSizeMax while TMP
+    // auto-sizing is on, otherwise fontSize.
+    bool ReadPhotoHeaderDesignSize(void* textComponent, float* outDesign) {
+        if (!textComponent || !outDesign) return false;
+        static auto get_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableAutoSizing");
+        static auto get_fontSize = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSize");
+        static auto get_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSizeMax");
+        if (!get_enableAutoSizing || !get_fontSize || !get_fontSizeMax) return false;
+        *outDesign = get_enableAutoSizing->Invoke<bool>(textComponent)
+                         ? get_fontSizeMax->Invoke<float>(textComponent)
+                         : get_fontSize->Invoke<float>(textComponent);
+        return true;
+    }
+
+    // Returns a design size safe to apply (> 1.0). When the cached value is invalid (e.g. the
+    // getters failed while the component was not initialised yet), re-captures it with the same
+    // rule and stores the new value in the cache entry if it is > 1.0. Returns false (caller must
+    // not change the font) when the size is still invalid.
+    bool ResolvePhotoHeaderDesignSize(PhotoHeaderTitleInfo* info, void* textComponent, float* outDesign) {
+        if (!info || !outDesign) return false;
+        if (info->designSize > 1.0f) {
+            *outDesign = info->designSize;
+            return true;
+        }
+        float design = 0.0f;
+        if (ReadPhotoHeaderDesignSize(textComponent, &design) && design > 1.0f) {
+            info->designSize = design;
+            *outDesign = design;
+            return true;
+        }
+        return false;
+    }
+
     void ApplyPhotoHeaderTitleFallback(void* textComponent, float design) {
         if (!textComponent || design <= 1.0f) return;
         static auto set_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMax", {"System.Single"});
@@ -2812,6 +2845,10 @@ namespace HoshimiLocal::HookMain {
         if (!textComponent) return;
         auto* info = GetPhotoHeaderTitleInfo(textComponent);
         if (!info) return;
+
+        // Never apply an invalid design size (≤ 1.0): re-capture once, and bail if still invalid.
+        float design = 0.0f;
+        if (!ResolvePhotoHeaderDesignSize(info, textComponent, &design)) return;
 
         static auto get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
         static auto get_parent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_parent");
@@ -2897,7 +2934,6 @@ namespace HoshimiLocal::HookMain {
         if (haveChange && (!haveSibling || changeLeft < siblingLeft)) { siblingLeft = changeLeft; haveSibling = true; }
 
         const float design = info->designSize;
-        const float currentSize = get_fontSize->Invoke<float>(textComponent);
 
         if (!haveSibling) {
             // Sibling geometry unreadable: TMP auto-size, 50%–100% of the design size.
@@ -2911,6 +2947,7 @@ namespace HoshimiLocal::HookMain {
             return;
         }
 
+        const float currentSize = get_fontSize->Invoke<float>(textComponent);
         const float available = siblingLeft - titleLeft - 16.0f;
         if (available <= 1.0f) {
             ApplyPhotoHeaderTitleFallback(textComponent, design);
