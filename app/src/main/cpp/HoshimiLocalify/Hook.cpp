@@ -1901,7 +1901,6 @@ namespace HoshimiLocal::HookMain {
             set_enableAutoSizing->Invoke<void>(textComponent, true);
         } else if (isMissionTitle) {
             // Keep the box's left edge where it is (pivot-aware) and end it
-            // Keep the box's left edge where it is (pivot-aware) and end it
             // left of the tower icon: width 225. Long titles wrap onto two
             // lines: height 105 centred on y = 82.5 (word wrapping on).
             const float leftEdge = ap.x - sd.x * pivot.x;
