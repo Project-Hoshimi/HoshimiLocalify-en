@@ -1804,7 +1804,7 @@ namespace HoshimiLocal::HookMain {
         // Already autosizing → skip card targets (applied on an earlier set_text).
         // Badge targets (header, point label) must re-apply even when autosizing is
         // on, because the game can reset characterSpacing / autosize between passes.
-        // The mission-title target keeps its width guard instead: the prefab ships
+        // The mission-title target keeps its height guard instead: the prefab ships
         // with autosize already on, so that flag cannot signal "already applied".
         if (!isHeader && !isPointLabel && !isMissionTitle) {
             if (get_enableAutoSizing->Invoke<bool>(textComponent)) return;
@@ -1844,7 +1844,7 @@ namespace HoshimiLocal::HookMain {
         if (isPointLabel && sd.x >= 259.5f && get_enableAutoSizing->Invoke<bool>(textComponent) && get_characterSpacing->Invoke<float>(textComponent) <= 0.5f) { busy = false; return; }
         if (isCardName && sd.y >= 89.5f) { busy = false; return; }
         if (isCardLevel && sd.x >= 119.5f) { busy = false; return; }
-        if (isMissionTitle && sd.x <= 225.5f) { busy = false; return; }
+        if (isMissionTitle && sd.y >= 104.5f) { busy = false; return; }
 
         void* tr = get_transform->Invoke<void*>(textComponent);
         if (!tr) { busy = false; return; }
@@ -1901,12 +1901,14 @@ namespace HoshimiLocal::HookMain {
             set_enableAutoSizing->Invoke<void>(textComponent, true);
         } else if (isMissionTitle) {
             // Keep the box's left edge where it is (pivot-aware) and end it
-            // left of the tower icon: width 225, y and anchoredPosition.y kept.
+            // Keep the box's left edge where it is (pivot-aware) and end it
+            // left of the tower icon: width 225. Long titles wrap onto two
+            // lines: height 105 centred on y = 82.5 (word wrapping on).
             const float leftEdge = ap.x - sd.x * pivot.x;
-            set_sizeDelta->Invoke<void>(tr, UnityResolve::UnityType::Vector2(225.0f, sd.y));
-            set_anchoredPosition->Invoke<void>(tr, UnityResolve::UnityType::Vector2(leftEdge + 225.0f * pivot.x, ap.y));
+            set_sizeDelta->Invoke<void>(tr, UnityResolve::UnityType::Vector2(225.0f, 105.0f));
+            set_anchoredPosition->Invoke<void>(tr, UnityResolve::UnityType::Vector2(leftEdge + 225.0f * pivot.x, 82.5f - 105.0f * (0.5f - pivot.y)));
             set_characterSpacing->Invoke<void>(textComponent, 0.0f);
-            set_enableWordWrapping->Invoke<void>(textComponent, false);
+            set_enableWordWrapping->Invoke<void>(textComponent, true);
             set_alignment->Invoke<void>(textComponent, 4097);
             set_fontSizeMax->Invoke<void>(textComponent, design);
             set_fontSizeMin->Invoke<void>(textComponent, 24.0f);
