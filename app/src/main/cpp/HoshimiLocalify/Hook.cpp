@@ -2289,7 +2289,7 @@ namespace HoshimiLocal::HookMain {
         static auto get_gameObject = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_gameObject");
         static auto getComponent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "GameObject", "GetComponent", {"System.Type"});
         static auto get_cellSize = Il2cppUtils::GetMethod("UnityEngine.UI.dll", "UnityEngine.UI", "GridLayoutGroup", "get_cellSize");
-        static auto set_cellSize = Il2cppUtils::GetMethod("UnityEngine.UI.dll", "UnityEngine.UI", "GridLayoutGroup", "set_cellSize", {"UnityEngine.UI", "UnityEngine.Vector2"});
+        static auto set_cellSize = Il2cppUtils::GetMethod("UnityEngine.UI.dll", "UnityEngine.UI", "GridLayoutGroup", "set_cellSize", {"UnityEngine.Vector2"});
         static UnityResolve::Class* gridClass = Il2cppUtils::GetClass("UnityEngine.UI.dll", "UnityEngine.UI", "GridLayoutGroup");
         if (!get_gameObject || !getComponent || !get_cellSize || !set_cellSize || !gridClass || !containerTransform) return cellWidth;
 
