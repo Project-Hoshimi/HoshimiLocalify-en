@@ -1767,8 +1767,10 @@ namespace HoshimiLocal::HookMain {
     // the card's top-right corner icon in a 40-tall right-anchored one-line box,
     // so it gets a taller box below the icon, centred between the portrait and
     // the right edge; card "EnjoyLevelText" is a 73-wide left-aligned
-    // box. Fix each with alignment/wrapping/autosize and geometry tweaks; the
-    // already-applied guards (width/sizeDelta.y at target) mark earlier work.
+    // box. Also covers the Performance screen badge (shares CompanyLevelView/
+    // GaugeRoot/InfoView), including its "PointLabel". The badge guard checks
+    // style, not just width, because the game resets characterSpacing and
+    // autosize between passes, leaving a width-only guard unable to re-apply.
     void FitCompanyEnjoyLabels(void* textComponent) {
         if (!textComponent) return;
         auto klass = Il2cppUtils::get_class_from_instance(textComponent);
@@ -1778,10 +1780,13 @@ namespace HoshimiLocal::HookMain {
         const bool isHeader = objName == "LevelLabel";
         const bool isCardName = objName == " Name";
         const bool isCardLevel = objName == "EnjoyLevelText";
-        if (!isHeader && !isCardName && !isCardLevel) return;
+        const bool isPointLabel = objName == "PointLabel";
+        if (!isHeader && !isCardName && !isCardLevel && !isPointLabel) return;
         const std::string path = GetUnityComponentPath(textComponent);
         if (isHeader) {
             if (path.find("CompanyLevelView/GaugeRoot/InfoView/LevelLabel") == std::string::npos) return;
+        } else if (isPointLabel) {
+            if (path.find("CompanyLevelView/GaugeRoot/InfoView/PointLabel") == std::string::npos) return;
         } else {
             if (path.find("CompanyEnjoyCharacterListCell") == std::string::npos) return;
             if (isCardName && path.find("/CharacterCell/ Name") == std::string::npos) return;
@@ -1790,8 +1795,12 @@ namespace HoshimiLocal::HookMain {
 
         static auto get_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableAutoSizing");
         if (!get_enableAutoSizing) return;
-        // Already autosizing: applied on an earlier set_text (get_fontSize returns the shrunk size once autosize runs).
-        if (get_enableAutoSizing->Invoke<bool>(textComponent)) return;
+        // Already autosizing → skip card targets (applied on an earlier set_text).
+        // Badge targets (header, point label) must re-apply even when autosizing is
+        // on, because the game can reset characterSpacing / autosize between passes.
+        if (!isHeader && !isPointLabel) {
+            if (get_enableAutoSizing->Invoke<bool>(textComponent)) return;
+        }
 
         static thread_local bool busy = false;
         if (busy) return;
@@ -1821,8 +1830,10 @@ namespace HoshimiLocal::HookMain {
         ImageDebugVector2 ap{};
         if (!ReadRectTransformVec2(textComponent, false, &ap)) { busy = false; return; }
 
-        // Already applied (geometry guard from the spec).
-        if (isHeader && sd.x >= 279.5f) { busy = false; return; }
+        // Already applied: three-part style guard for badge targets (width + autosize + spacing),
+        // width/sizeDelta guards for card targets.
+        if (isHeader && sd.x >= 239.5f && get_enableAutoSizing->Invoke<bool>(textComponent) && get_characterSpacing->Invoke<float>(textComponent) <= 0.5f) { busy = false; return; }
+        if (isPointLabel && sd.x >= 259.5f && get_enableAutoSizing->Invoke<bool>(textComponent) && get_characterSpacing->Invoke<float>(textComponent) <= 0.5f) { busy = false; return; }
         if (isCardName && sd.y >= 89.5f) { busy = false; return; }
         if (isCardLevel && sd.x >= 119.5f) { busy = false; return; }
 
@@ -1830,11 +1841,23 @@ namespace HoshimiLocal::HookMain {
         if (!tr) { busy = false; return; }
         const auto pivot = get_pivot->Invoke<UnityResolve::UnityType::Vector2>(tr);
 
-        const float design = get_fontSize->Invoke<float>(textComponent);
+        const float rawDesign = get_fontSize->Invoke<float>(textComponent);
+        // Cached design font size for badge targets: autosize shrinks the font,
+        // so re-reads after the first application see a smaller value.
+        static float cachedHeaderDesign = 0.0f;
+        static float cachedPointDesign = 0.0f;
+        float design = rawDesign;
+        if (isHeader) {
+            if (cachedHeaderDesign <= 0.0f && rawDesign > 0.0f) cachedHeaderDesign = rawDesign;
+            design = cachedHeaderDesign;
+        } else if (isPointLabel) {
+            if (cachedPointDesign <= 0.0f && rawDesign > 0.0f) cachedPointDesign = rawDesign;
+            design = cachedPointDesign;
+        }
         if (design <= 0.0f) { busy = false; return; }
 
         if (isHeader) {
-            const float targetWidth = 280.0f;
+            const float targetWidth = 240.0f;
             const float centre = ap.x + sd.x * (0.5f - pivot.x);
             set_sizeDelta->Invoke<void>(tr, UnityResolve::UnityType::Vector2(targetWidth, sd.y));
             set_anchoredPosition->Invoke<void>(tr, UnityResolve::UnityType::Vector2(centre - targetWidth * (0.5f - pivot.x), ap.y));
@@ -1843,6 +1866,17 @@ namespace HoshimiLocal::HookMain {
             set_alignment->Invoke<void>(textComponent, 4098);
             set_fontSizeMax->Invoke<void>(textComponent, design);
             set_fontSizeMin->Invoke<void>(textComponent, 14.0f);
+            set_enableAutoSizing->Invoke<void>(textComponent, true);
+        } else if (isPointLabel) {
+            const float targetWidth = 260.0f;
+            const float centre = ap.x + sd.x * (0.5f - pivot.x);
+            set_sizeDelta->Invoke<void>(tr, UnityResolve::UnityType::Vector2(targetWidth, sd.y));
+            set_anchoredPosition->Invoke<void>(tr, UnityResolve::UnityType::Vector2(centre - targetWidth * (0.5f - pivot.x), ap.y));
+            set_characterSpacing->Invoke<void>(textComponent, 0.0f);
+            set_enableWordWrapping->Invoke<void>(textComponent, false);
+            set_alignment->Invoke<void>(textComponent, 4098);
+            set_fontSizeMax->Invoke<void>(textComponent, design);
+            set_fontSizeMin->Invoke<void>(textComponent, 10.0f);
             set_enableAutoSizing->Invoke<void>(textComponent, true);
         } else if (isCardName) {
             set_sizeDelta->Invoke<void>(tr, UnityResolve::UnityType::Vector2(186.0f, 90.0f));
