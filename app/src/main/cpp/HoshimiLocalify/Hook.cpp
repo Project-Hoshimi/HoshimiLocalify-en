@@ -1996,7 +1996,13 @@ namespace HoshimiLocal::HookMain {
     // Issue #25: Sort / Filter sheets (photo, card, accessory ... "*FilterSheet*") have EN labels that
     // overflow into neighbouring toggles or wrap one syllable per line ("Dese / lect / All").
     // Keep each label on one line and let TMP autosize shrink it to its own rect.
-    struct FilterSheetLabelInfo { int instanceId; bool match; float designSize; };
+    struct FilterSheetLabelInfo {
+        int instanceId;
+        bool match;
+        bool isButtonLabel; // "SelectAll" / "DeselectAll" header button (itself or its parent)
+        bool isCellLabel;   // checkbox / radio label under .../TouchArea/Label
+        float designSize;
+    };
     static std::unordered_map<void*, FilterSheetLabelInfo> filterSheetLabels;
 
     // Returns the cache entry for a TMP component, or nullptr when it is not under a *FilterSheet* path.
@@ -2018,21 +2024,415 @@ namespace HoshimiLocal::HookMain {
             return nullptr;
         }
         static auto get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
+        static auto get_parent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_parent");
         if (!get_transform) return nullptr;
         void* tr = get_transform->Invoke<void*>(textComponent);
         if (!tr) return nullptr;
         const std::string path = GetUnityTransformPath(tr, 30);
-        bool match = path.find("FilterSheet") != std::string::npos;
+        const bool match = path.find("FilterSheet") != std::string::npos;
+        bool isButtonLabel = false;
+        bool isCellLabel = false;
+        if (match) {
+            const std::string name = GetUnityObjectName(textComponent);
+            isButtonLabel = name == "SelectAll" || name == "DeselectAll";
+            if (!isButtonLabel && get_parent) {
+                // Idols group: the TMP lives on a "Text" child of the "SelectAll" / "DeselectAll" button.
+                void* parent = get_parent->Invoke<void*>(tr);
+                if (parent) {
+                    const std::string parentName = GetUnityObjectName(parent);
+                    isButtonLabel = parentName == "SelectAll" || parentName == "DeselectAll";
+                }
+            }
+            // Checkbox / radio labels: ".../<Options>/Checkbox(Clone)/TouchArea/Label" and
+            // ".../CharacterCheckbox(Clone)/TouchArea/Content/Label". Group titles are not "Label".
+            isCellLabel = name == "Label" && path.find("/TouchArea/") != std::string::npos;
+        }
         if (filterSheetLabels.size() > 4096) filterSheetLabels.clear();
-        FilterSheetLabelInfo& info = filterSheetLabels[textComponent] = {id, match, 0.0f};
+        FilterSheetLabelInfo& info = filterSheetLabels[textComponent] = {id, match, isButtonLabel, isCellLabel, 0.0f};
         return match ? &info : nullptr;
     }
+
+    // ---------------------------------------------------------------------------------------
+    // Issue #25 follow-up (layout-driven Sort / Filter sheet labels).
+    // ---------------------------------------------------------------------------------------
+
+    // Header buttons ("Select All" / "Deselect All") are 120 units wide and anchored to the
+    // right of their group row. With TMP auto-size they floor at 50% and become unreadable.
+    // Widen each once from the geometry captured the first time it is seen (#25):
+    //   SelectAll  -> 200 wide, right edge kept
+    //   DeselectAll -> 240 wide, right edge moved left by the same amount so the gap between
+    //                  the two buttons stays what it was originally.
+    constexpr float kFilterSheetSelectAllWidth = 200.0f;
+    constexpr float kFilterSheetDeselectAllWidth = 240.0f;
+
+    struct FilterSheetButtonGeom {
+        int instanceId;
+        float width;
+        float height;
+        float anchorX;
+        float anchorY;
+        float pivotX;
+        bool applied;
+    };
+    static std::unordered_map<void*, FilterSheetButtonGeom> filterSheetButtons;
+
+    // Captures the original geometry of a button RectTransform once and copies it into `out`.
+    // Entries are validated by instance id because Unity recycles objects/pointers.
+    bool GetFilterSheetButtonGeom(void* rectTransform, FilterSheetButtonGeom* out) {
+        if (!rectTransform || !out) return false;
+        static auto getInstanceId = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Object", "GetInstanceID");
+        static auto get_pivot = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_pivot");
+        if (!getInstanceId || !get_pivot) return false;
+
+        const int id = getInstanceId->Invoke<int>(rectTransform);
+        auto cached = filterSheetButtons.find(rectTransform);
+        if (cached != filterSheetButtons.end() && cached->second.instanceId == id) {
+            *out = cached->second;
+            return true;
+        }
+
+        ImageDebugVector2 sd{};
+        ImageDebugVector2 ap{};
+        if (!ReadRectTransformVec2(rectTransform, true, &sd)) return false;
+        if (!ReadRectTransformVec2(rectTransform, false, &ap)) return false;
+        const auto pivot = get_pivot->Invoke<UnityResolve::UnityType::Vector2>(rectTransform);
+
+        if (filterSheetButtons.size() > 1024) filterSheetButtons.clear();
+        const FilterSheetButtonGeom geom{id, sd.x, sd.y, ap.x, ap.y, pivot.x, false};
+        filterSheetButtons[rectTransform] = geom;
+        *out = geom;
+        return true;
+    }
+
+    void MarkFilterSheetButtonApplied(void* rectTransform, int instanceId) {
+        auto it = filterSheetButtons.find(rectTransform);
+        if (it != filterSheetButtons.end() && it->second.instanceId == instanceId) it->second.applied = true;
+    }
+
+    void ApplyFilterSheetButtonPairImpl(void* textComponent) {
+        static auto get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
+        static auto get_parent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_parent");
+        static auto get_childCount = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_childCount");
+        static auto get_child = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "GetChild", {"System.Int32"});
+        static auto set_sizeDelta = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_sizeDelta", {"UnityEngine.Vector2"});
+        static auto set_anchoredPosition = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_anchoredPosition", {"UnityEngine.Vector2"});
+        if (!get_transform || !get_parent || !get_childCount || !get_child || !set_sizeDelta || !set_anchoredPosition) return;
+
+        void* tr = get_transform->Invoke<void*>(textComponent);
+        if (!tr) return;
+        void* buttonTr = nullptr;
+        const std::string selfName = GetUnityObjectName(tr);
+        if (selfName == "SelectAll" || selfName == "DeselectAll") {
+            buttonTr = tr;
+        } else {
+            // Idols group: the text component is a child of the button; resize the parent.
+            void* parent = get_parent->Invoke<void*>(tr);
+            if (parent) {
+                const std::string parentName = GetUnityObjectName(parent);
+                if (parentName == "SelectAll" || parentName == "DeselectAll") buttonTr = parent;
+            }
+        }
+        if (!buttonTr) return;
+
+        // The two buttons are siblings inside the group row; find both so the original gap can
+        // be preserved.
+        void* row = get_parent->Invoke<void*>(buttonTr);
+        if (!row) return;
+        void* selectTr = nullptr;
+        void* deselectTr = nullptr;
+        const int count = get_childCount->Invoke<int>(row);
+        for (int i = 0; i < count; ++i) {
+            void* child = get_child->Invoke<void*>(row, i);
+            if (!child) continue;
+            const std::string name = GetUnityObjectName(child);
+            if (name == "SelectAll") selectTr = child;
+            else if (name == "DeselectAll") deselectTr = child;
+        }
+        if (!selectTr && !deselectTr) return;
+
+        FilterSheetButtonGeom s{};
+        FilterSheetButtonGeom d{};
+        const bool hasSelect = selectTr && GetFilterSheetButtonGeom(selectTr, &s);
+        const bool hasDeselect = deselectTr && GetFilterSheetButtonGeom(deselectTr, &d);
+        if ((!hasSelect || s.applied) && (!hasDeselect || d.applied)) return;
+
+        // RectTransform right edge in parent space, from pivot: right = ap.x + (1 - pivot.x) * w.
+        const float selectRight = s.anchorX + (1.0f - s.pivotX) * s.width;
+        const float selectRightNew = selectRight;
+        const float selectLeftNew = selectRightNew - kFilterSheetSelectAllWidth;
+        // Original gap between DeselectAll's right edge and SelectAll's left edge.
+        const float originalGap = (hasSelect && hasDeselect)
+                                      ? (s.anchorX - s.pivotX * s.width) - (d.anchorX + (1.0f - d.pivotX) * d.width)
+                                      : 0.0f;
+        const float deselectRightNew = hasSelect
+                                           ? selectLeftNew - originalGap
+                                           : d.anchorX + (1.0f - d.pivotX) * d.width;
+
+        static int logCount = 0;
+
+        if (hasSelect && !s.applied) {
+            const float newAnchorX = selectRightNew - (1.0f - s.pivotX) * kFilterSheetSelectAllWidth;
+            set_sizeDelta->Invoke<void>(selectTr, UnityResolve::UnityType::Vector2(kFilterSheetSelectAllWidth, s.height));
+            set_anchoredPosition->Invoke<void>(selectTr, UnityResolve::UnityType::Vector2(newAnchorX, s.anchorY));
+            MarkFilterSheetButtonApplied(selectTr, s.instanceId);
+            if (logCount < 20) {
+                ++logCount;
+                Log::InfoFmt("[FilterSheetButton] path=%s size=%.1fx%.1f->%.1fx%.1f ap=(%.1f,%.1f)->(%.1f,%.1f)",
+                             GetUnityComponentPath(selectTr).c_str(), s.width, s.height, kFilterSheetSelectAllWidth,
+                             s.height, s.anchorX, s.anchorY, newAnchorX, s.anchorY);
+            }
+        }
+
+        if (hasDeselect && !d.applied) {
+            const float newAnchorX = deselectRightNew - (1.0f - d.pivotX) * kFilterSheetDeselectAllWidth;
+            set_sizeDelta->Invoke<void>(deselectTr, UnityResolve::UnityType::Vector2(kFilterSheetDeselectAllWidth, d.height));
+            set_anchoredPosition->Invoke<void>(deselectTr, UnityResolve::UnityType::Vector2(newAnchorX, d.anchorY));
+            MarkFilterSheetButtonApplied(deselectTr, d.instanceId);
+            if (logCount < 20) {
+                ++logCount;
+                Log::InfoFmt("[FilterSheetButton] path=%s size=%.1fx%.1f->%.1fx%.1f ap=(%.1f,%.1f)->(%.1f,%.1f)",
+                             GetUnityComponentPath(deselectTr).c_str(), d.width, d.height, kFilterSheetDeselectAllWidth,
+                             d.height, d.anchorX, d.anchorY, newAnchorX, d.anchorY);
+            }
+        }
+    }
+
+    // Sets the guarded flag for its lifetime and clears it on every exit path (early returns included).
+    struct ScopedThreadFlag {
+        bool& flag;
+        explicit ScopedThreadFlag(bool& f) : flag(f) { flag = true; }
+        ~ScopedThreadFlag() { flag = false; }
+        ScopedThreadFlag(const ScopedThreadFlag&) = delete;
+        ScopedThreadFlag& operator=(const ScopedThreadFlag&) = delete;
+    };
+
+    // Setting rect sizes can trigger layout / TMP dimension changes, so keep it non-reentrant.
+    void ApplyFilterSheetButtonPair(void* textComponent) {
+        static thread_local bool busy = false;
+        if (busy) return;
+        ScopedThreadFlag busyGuard(busy);
+        ApplyFilterSheetButtonPairImpl(textComponent);
+    }
+
+    // Checkbox / radio labels are laid out by a GridLayoutGroup (or a row layout) that sizes each
+    // label rect to the text's preferred width, so TMP auto-size never has to shrink anything.
+    // Measure the preferred width at the original font size instead and scale the font to fit
+    // the cell: at most 1.0x, at least 0.55x of the original size, on one line.
+    constexpr float kFilterSheetCellLabelIndent = 70.0f;          // label start inside its cell
+    constexpr float kFilterSheetCharacterIndent = 155.0f;         // idol cells have a portrait first
+    constexpr float kFilterSheetCellLabelRightMargin = 8.0f;      // breathing room inside the cell
+    constexpr float kFilterSheetCellLabelMinScale = 0.55f;
+
+    // Set while measuring one label's preferred width: TMP re-enters PopulateTextBackingArray
+    // from there, and only that label's call is skipped.
+    static thread_local void* filterSheetMeasuringComponent = nullptr;
+
+    // Previous behaviour for a checkbox / radio label the cell fit cannot size: TMP auto-size
+    // from 50% to 100% of the design size, on one line.
+    void ApplyFilterSheetCellLabelFallback(void* textComponent, float design) {
+        static auto set_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMax", {"System.Single"});
+        static auto get_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSizeMax");
+        static auto set_fontSizeMin = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMin", {"System.Single"});
+        static auto get_fontSizeMin = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSizeMin");
+        static auto get_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableAutoSizing");
+        static auto set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
+        static auto get_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableWordWrapping");
+        static auto set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+        if (!textComponent || design <= 1.0f) return;
+        if (!set_fontSizeMax || !get_fontSizeMax || !set_fontSizeMin || !get_fontSizeMin || !get_enableAutoSizing ||
+            !set_enableAutoSizing || !get_enableWordWrapping || !set_enableWordWrapping) return;
+
+        if (get_enableWordWrapping->Invoke<bool>(textComponent)) {
+            set_enableWordWrapping->Invoke<void>(textComponent, false);
+        }
+        if (std::fabs(get_fontSizeMax->Invoke<float>(textComponent) - design) > 0.01f) {
+            set_fontSizeMax->Invoke<void>(textComponent, design);
+        }
+        if (std::fabs(get_fontSizeMin->Invoke<float>(textComponent) - design * 0.5f) > 0.01f) {
+            set_fontSizeMin->Invoke<void>(textComponent, design * 0.5f);
+        }
+        if (!get_enableAutoSizing->Invoke<bool>(textComponent)) {
+            set_enableAutoSizing->Invoke<void>(textComponent, true);
+        }
+    }
+
+    // GridLayoutGroup.cellSize of the options container, or 0 when the container has none.
+    float ReadFilterSheetCellWidth(void* containerTransform) {
+        static auto get_gameObject = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_gameObject");
+        static auto getComponent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "GameObject", "GetComponent", {"System.Type"});
+        static auto get_cellSize = Il2cppUtils::GetMethod("UnityEngine.UI.dll", "UnityEngine.UI", "GridLayoutGroup", "get_cellSize");
+        static UnityResolve::Class* gridClass = Il2cppUtils::GetClass("UnityEngine.UI.dll", "UnityEngine.UI", "GridLayoutGroup");
+        if (!get_gameObject || !getComponent || !get_cellSize || !gridClass || !containerTransform) return 0.0f;
+
+        void* go = get_gameObject->Invoke<void*>(containerTransform);
+        if (!go) return 0.0f;
+        void* grid = getComponent->Invoke<void*>(go, gridClass->GetType());
+        if (!grid || !IsNativeObjectAlive(grid)) return 0.0f;
+        return get_cellSize->Invoke<UnityResolve::UnityType::Vector2>(grid).x;
+    }
+
+    // Number of cells the container actually puts in its first row.
+    int ReadFilterSheetColumnCount(void* containerTransform) {
+        static auto get_childCount = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_childCount");
+        static auto get_child = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "GetChild", {"System.Int32"});
+        if (!get_childCount || !get_child || !containerTransform) return 0;
+        const int count = get_childCount->Invoke<int>(containerTransform);
+        if (count <= 0) return 0;
+        void* firstChild = get_child->Invoke<void*>(containerTransform, 0);
+        ImageDebugVector2 first{};
+        if (!firstChild || !ReadRectTransformVec2(firstChild, false, &first)) return 0;
+        int columns = 0;
+        for (int i = 0; i < count; ++i) {
+            void* child = get_child->Invoke<void*>(containerTransform, i);
+            ImageDebugVector2 pos{};
+            if (child && ReadRectTransformVec2(child, false, &pos) && std::fabs(pos.y - first.y) < 1.0f) ++columns;
+        }
+        return columns;
+    }
+
+    // Runs after the translated text has been set, so the preferred width is measured on it.
+    void FitFilterSheetCellLabel(void* textComponent, FilterSheetLabelInfo* info) {
+        if (!textComponent || !info || !info->isCellLabel) return;
+        if (filterSheetMeasuringComponent == textComponent) return;
+
+        static thread_local bool busy = false;
+        if (busy) return;
+
+        static auto get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
+        static auto get_parent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_parent");
+        static auto get_fontSize = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSize");
+        static auto set_fontSize = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSize", {"System.Single"});
+        static auto get_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableAutoSizing");
+        static auto set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
+        static auto get_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableWordWrapping");
+        static auto set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+        static auto get_preferredWidth = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_preferredWidth");
+        if (!get_transform || !get_parent || !get_fontSize || !set_fontSize || !get_enableAutoSizing ||
+            !set_enableAutoSizing || !get_enableWordWrapping || !set_enableWordWrapping) return;
+
+        const float design = info->designSize > 1.0f ? info->designSize : get_fontSize->Invoke<float>(textComponent);
+        if (design <= 1.0f) return;
+        if (!get_preferredWidth) {
+            static int logged = 0;
+            if (logged < 1) {
+                ++logged;
+                Log::InfoFmt("[FilterSheetCell] preferredWidth method missing; using TMP auto-size");
+            }
+            ApplyFilterSheetCellLabelFallback(textComponent, design);
+            return;
+        }
+
+        ScopedThreadFlag busyGuard(busy);
+
+        void* labelTr = get_transform->Invoke<void*>(textComponent);
+        if (!labelTr) {
+            ApplyFilterSheetCellLabelFallback(textComponent, design);
+            return;
+        }
+
+        // Walk up to the cell: Checkbox(Clone) / RadioButton(Clone) / CharacterCheckbox(Clone).
+        void* cellTr = nullptr;
+        void* current = get_parent->Invoke<void*>(labelTr);
+        for (int depth = 0; current && depth < 4; ++depth) {
+            const std::string name = GetUnityObjectName(current);
+            if (name.find("Checkbox") != std::string::npos || name.find("RadioButton") != std::string::npos) {
+                cellTr = current;
+                break;
+            }
+            current = get_parent->Invoke<void*>(current);
+        }
+        if (!cellTr) {
+            ApplyFilterSheetCellLabelFallback(textComponent, design);
+            return;
+        }
+        void* containerTr = get_parent->Invoke<void*>(cellTr);
+        if (!containerTr) {
+            ApplyFilterSheetCellLabelFallback(textComponent, design);
+            return;
+        }
+
+        const int columns = ReadFilterSheetColumnCount(containerTr);
+        float cellWidth = ReadFilterSheetCellWidth(containerTr);
+        const char* layoutName = cellWidth > 1.0f ? "GridLayoutGroup" : "none";
+        if (cellWidth <= 1.0f) {
+            const float containerWidth = GetTextRectWidth(containerTr);
+            if (columns <= 0 || containerWidth <= 1.0f) {
+                static std::unordered_set<void*> loggedUnknown;
+                if (loggedUnknown.size() < 40 && loggedUnknown.insert(containerTr).second) {
+                    Log::InfoFmt("[FilterSheetCell] path=%s no cell size (layout=%s cols=%d rectW=%.1f); using TMP auto-size",
+                                 GetUnityTransformPath(containerTr, 30).c_str(), layoutName, columns, containerWidth);
+                }
+                ApplyFilterSheetCellLabelFallback(textComponent, design);
+                return;
+            }
+            cellWidth = containerWidth / (float)columns;
+        }
+
+        const std::string cellName = GetUnityObjectName(cellTr);
+        const float indent = cellName.find("CharacterCheckbox") != std::string::npos
+                                 ? kFilterSheetCharacterIndent
+                                 : kFilterSheetCellLabelIndent;
+        const float available = cellWidth - indent - kFilterSheetCellLabelRightMargin;
+
+        // One capped diagnostic line per options container.
+        static std::unordered_set<void*> loggedContainers;
+        static int containerLogCount = 0;
+        if (containerLogCount < 40 && loggedContainers.insert(containerTr).second) {
+            ++containerLogCount;
+            Log::InfoFmt("[FilterSheetCell] path=%s layout=%s cellW=%.1f cols=%d avail=%.1f",
+                         GetUnityTransformPath(containerTr, 30).c_str(), layoutName, cellWidth, columns, available);
+        }
+
+        if (available <= 5.0f) {
+            ApplyFilterSheetCellLabelFallback(textComponent, design);
+            return;
+        }
+
+        // One line, no auto-size: the size is explicit so it does not depend on the rect width.
+        if (get_enableWordWrapping->Invoke<bool>(textComponent)) {
+            set_enableWordWrapping->Invoke<void>(textComponent, false);
+        }
+        if (get_enableAutoSizing->Invoke<bool>(textComponent)) {
+            set_enableAutoSizing->Invoke<void>(textComponent, false);
+        }
+        // Never measure a size left over from an earlier pass / pooled cell.
+        if (std::fabs(get_fontSize->Invoke<float>(textComponent) - design) > 0.01f) {
+            set_fontSize->Invoke<void>(textComponent, design);
+        }
+
+        float preferredWidth = 0.0f;
+        filterSheetMeasuringComponent = textComponent;
+        preferredWidth = get_preferredWidth->Invoke<float>(textComponent);
+        filterSheetMeasuringComponent = nullptr;
+
+        if (preferredWidth <= 1.0f) {
+            ApplyFilterSheetCellLabelFallback(textComponent, design);
+            return;
+        }
+
+        float scale = available / preferredWidth;
+        if (scale > 1.0f) scale = 1.0f;
+        if (scale < kFilterSheetCellLabelMinScale) scale = kFilterSheetCellLabelMinScale;
+        const float newSize = design * scale;
+        if (std::fabs(get_fontSize->Invoke<float>(textComponent) - newSize) > 0.01f) {
+            set_fontSize->Invoke<void>(textComponent, newSize);
+        }
+    }
+
+    // Runs the cell-label fit when a text hook returns, on every exit path, after the setter.
+    struct FilterSheetCellLabelOnExit {
+        void* self;
+        ~FilterSheetCellLabelOnExit() {
+            if (self) FitFilterSheetCellLabel(self, GetFilterSheetLabelInfo(self));
+        }
+    };
 
     void FitFilterSheetLabel(void* textComponent) {
         auto* info = GetFilterSheetLabelInfo(textComponent);
         if (!info) return;
 
         static auto get_fontSize = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSize");
+        static auto set_fontSize = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSize", {"System.Single"});
         static auto get_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableAutoSizing");
         static auto set_fontSizeMin = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMin", {"System.Single"});
         static auto set_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMax", {"System.Single"});
@@ -2041,7 +2441,7 @@ namespace HoshimiLocal::HookMain {
         static auto get_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableWordWrapping");
         static auto set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
         static auto set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
-        if (!get_fontSize || !get_enableAutoSizing || !set_fontSizeMin || !set_fontSizeMax ||
+        if (!get_fontSize || !set_fontSize || !get_enableAutoSizing || !set_fontSizeMin || !set_fontSizeMax ||
             !get_fontSizeMax || !get_fontSizeMin ||
             !get_enableWordWrapping || !set_enableWordWrapping || !set_enableAutoSizing) return;
 
@@ -2060,9 +2460,24 @@ namespace HoshimiLocal::HookMain {
 
         const float design = info->designSize;
 
+        if (info->isButtonLabel) ApplyFilterSheetButtonPair(textComponent);
+
         if (get_enableWordWrapping->Invoke<bool>(textComponent)) {
             set_enableWordWrapping->Invoke<void>(textComponent, false);
         }
+
+        if (info->isCellLabel) {
+            // Layout-driven width: TMP auto-size has nothing to shrink to, so the font size is
+            // computed explicitly once the translated text is in place.
+            if (get_enableAutoSizing->Invoke<bool>(textComponent)) {
+                set_enableAutoSizing->Invoke<void>(textComponent, false);
+            }
+            if (std::fabs(get_fontSize->Invoke<float>(textComponent) - design) > 0.01f) {
+                set_fontSize->Invoke<void>(textComponent, design);
+            }
+            return;
+        }
+
         if (std::fabs(get_fontSizeMax->Invoke<float>(textComponent) - design) > 0.01f) {
             set_fontSizeMax->Invoke<void>(textComponent, design);
         }
@@ -3293,7 +3708,8 @@ namespace HoshimiLocal::HookMain {
 
     DEFINE_HOOK(void, TMP_Text_PopulateTextBackingArray, (void* self, UnityResolve::UnityType::String* text, int start, int length)) {
         DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
-        if (!text || loveMeasuring) {
+        FilterSheetCellLabelOnExit filterSheetCellLabelOnExit{self};
+        if (!text || loveMeasuring || filterSheetMeasuringComponent == self) {
             return TMP_Text_PopulateTextBackingArray_Orig(self, text, start, length);
         }
 
@@ -3350,6 +3766,7 @@ namespace HoshimiLocal::HookMain {
 
     DEFINE_HOOK(void, TMP_Text_set_text, (void* self, Il2cppString* value, void* mtd)) {
         DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
+        FilterSheetCellLabelOnExit filterSheetCellLabelOnExit{self};
         if (!value) {
             return TMP_Text_set_text_Orig(self, value, mtd);
         }
@@ -3402,6 +3819,7 @@ namespace HoshimiLocal::HookMain {
 
     DEFINE_HOOK(void, TMP_Text_SetText_1, (void* self, Il2cppString* sourceText, void* mtd)) {
         DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
+        FilterSheetCellLabelOnExit filterSheetCellLabelOnExit{self};
         if (!sourceText) {
             return TMP_Text_SetText_1_Orig(self, sourceText, mtd);
         }
@@ -3454,6 +3872,7 @@ namespace HoshimiLocal::HookMain {
 
     DEFINE_HOOK(void, TMP_Text_SetText_2, (void* self, Il2cppString* sourceText, bool syncTextInputBox, void* mtd)) {
         DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
+        FilterSheetCellLabelOnExit filterSheetCellLabelOnExit{self};
 		if (!sourceText) {
 			return TMP_Text_SetText_2_Orig(self, sourceText, syncTextInputBox, mtd);
 		}
@@ -3624,6 +4043,7 @@ namespace HoshimiLocal::HookMain {
     // TMP_Text.SetCharArray(char[], int, int) — 선물함 설명 문구는 이 경로를 통해 설정합니다.
     DEFINE_HOOK(void, TMP_Text_SetCharArray, (void* self, void* charArray, int start, int count, void* mtd)) {
         DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
+        FilterSheetCellLabelOnExit filterSheetCellLabelOnExit{self};
         if (charArray && start >= 0 && count > 0) {
             // IL2CPP char[] elements are uint16_t (UTF-16)
             auto arr = reinterpret_cast<UnityResolve::UnityType::Array<uint16_t>*>(charArray);
