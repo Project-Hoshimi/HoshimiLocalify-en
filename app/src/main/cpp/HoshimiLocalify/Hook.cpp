@@ -1790,8 +1790,7 @@ namespace HoshimiLocal::HookMain {
             // Performance task card title: long EN titles run over the card's
             // right-side tower icon; shrink the box to the text area.
             if (path.find("CompanyTrustMissionListCell") == std::string::npos) return;
-            static const std::string kMissionTitleSuffix = "/Button/Title";
-            if (path.size() < kMissionTitleSuffix.size() || path.compare(path.size() - kMissionTitleSuffix.size(), kMissionTitleSuffix.size(), kMissionTitleSuffix) != 0) return;
+            if (path.find("/Button/Title [component=Title]") == std::string::npos) return;
         } else if (isPointLabel) {
             if (path.find("CompanyLevelView/GaugeRoot/InfoView/PointLabel") == std::string::npos) return;
         } else {
@@ -1906,6 +1905,7 @@ namespace HoshimiLocal::HookMain {
             const float leftEdge = ap.x - sd.x * pivot.x;
             set_sizeDelta->Invoke<void>(tr, UnityResolve::UnityType::Vector2(225.0f, sd.y));
             set_anchoredPosition->Invoke<void>(tr, UnityResolve::UnityType::Vector2(leftEdge + 225.0f * pivot.x, ap.y));
+            set_characterSpacing->Invoke<void>(textComponent, 0.0f);
             set_enableWordWrapping->Invoke<void>(textComponent, false);
             set_alignment->Invoke<void>(textComponent, 4097);
             set_fontSizeMax->Invoke<void>(textComponent, design);
