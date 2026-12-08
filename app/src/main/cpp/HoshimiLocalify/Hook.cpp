@@ -3013,6 +3013,85 @@ namespace HoshimiLocal::HookMain {
         }
     }
 
+    // Issue #31: the Home screen Work card job-name labels ("Name" under
+    // ActivityCells/.../NameBase) overflow their cards in English ("Handshake
+    // Evt. Lv4" is ~340 wide at size 32 in a 170-wide box). Widen the label to
+    // 266 inside the 280-wide NameBase and enable TMP auto-size so long names
+    // shrink; alignment stays MidlineCenter (4098), word wrap off.
+    void FitWorkCardName(void* textComponent) {
+        if (!textComponent) return;
+        auto klass = Il2cppUtils::get_class_from_instance(textComponent);
+        if (!klass || !klass->name ||
+            (strcmp(klass->name, "SolisText") != 0 && strcmp(klass->name, "TextMeshProUGUI") != 0)) return;
+        if (GetUnityObjectName(textComponent) != "Name") return;
+        const std::string path = GetUnityComponentPath(textComponent);
+        if (path.find("/ActivityCells/") == std::string::npos) return;
+        if (path.find("/NameBase/Name [component=Name]") == std::string::npos) return;
+
+        static auto get_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableAutoSizing");
+        if (!get_enableAutoSizing) return;
+
+        ImageDebugVector2 sd{};
+        if (!ReadRectTransformVec2(textComponent, true, &sd)) return;
+        // Already applied (width widened and auto-size on) → skip until the
+        // game resets one of them, then re-apply.
+        if (std::fabs(sd.x - 266.0f) < 0.5f && get_enableAutoSizing->Invoke<bool>(textComponent)) return;
+
+        static thread_local bool busy = false;
+        if (busy) return;
+        busy = true;
+
+        static auto get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
+        static auto get_pivot = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_pivot");
+        static auto set_sizeDelta = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_sizeDelta", {"UnityEngine.Vector2"});
+        static auto set_anchoredPosition = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_anchoredPosition", {"UnityEngine.Vector2"});
+        static auto set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+        static auto set_alignment = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_alignment", {"TMPro.TextAlignmentOptions"});
+        static auto set_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMax", {"System.Single"});
+        static auto set_fontSizeMin = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMin", {"System.Single"});
+        static auto set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
+        static auto get_fontSize = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSize");
+        if (!get_transform || !get_pivot || !set_sizeDelta || !set_anchoredPosition ||
+            !set_enableWordWrapping || !set_alignment || !set_fontSizeMax || !set_fontSizeMin || !set_enableAutoSizing || !get_fontSize) {
+            busy = false;
+            return;
+        }
+
+        void* tr = get_transform->Invoke<void*>(textComponent);
+        if (!tr) { busy = false; return; }
+        const auto pivot = get_pivot->Invoke<UnityResolve::UnityType::Vector2>(tr);
+
+        ImageDebugVector2 ap{};
+        if (!ReadRectTransformVec2(textComponent, false, &ap)) { busy = false; return; }
+
+        const float rawDesign = get_fontSize->Invoke<float>(textComponent);
+        // Cache the design size on first read: autosize shrinks the font, so
+        // re-reads after the first application see a smaller value.
+        static float cachedDesign = 0.0f;
+        if (cachedDesign <= 0.0f && rawDesign > 0.0f) cachedDesign = rawDesign;
+        const float design = cachedDesign;
+        if (design <= 0.0f) { busy = false; return; }
+
+        const float targetWidth = 266.0f;
+        const float centre = ap.x + sd.x * (0.5f - pivot.x);
+        set_sizeDelta->Invoke<void>(tr, UnityResolve::UnityType::Vector2(targetWidth, sd.y));
+        set_anchoredPosition->Invoke<void>(tr, UnityResolve::UnityType::Vector2(centre - targetWidth * (0.5f - pivot.x), ap.y));
+
+        set_enableWordWrapping->Invoke<void>(textComponent, false);
+        set_alignment->Invoke<void>(textComponent, 4098);
+        set_fontSizeMax->Invoke<void>(textComponent, design);
+        set_fontSizeMin->Invoke<void>(textComponent, 18.0f);
+        set_enableAutoSizing->Invoke<void>(textComponent, true);
+
+        static int logCount = 0;
+        if (logCount < 4) {
+            ++logCount;
+            Log::InfoFmt("[WorkCardName] path=%s w=%.1f->%.1f centre=%.1f design=%.2f",
+                         path.c_str(), sd.x, targetWidth, centre, design);
+        }
+        busy = false;
+    }
+
     void ProbeTextComponent(void* textComponent, const std::string& text) {
         ProbeScreenRoot(textComponent);
         TryApplyLiveHudGeometry(textComponent, text);
@@ -3024,6 +3103,7 @@ namespace HoshimiLocal::HookMain {
         FitDeckSupportPhotoAbilityName(textComponent);
         FitDeckPhotoEditAbilityName(textComponent, text);
         FitFilterSheetLabel(textComponent);
+        FitWorkCardName(textComponent);
         if (!Config::debugMasterDbLog || !textComponent) return;
         static std::unordered_set<std::string> probed;
         const std::string path = GetUnityComponentPath(textComponent);
