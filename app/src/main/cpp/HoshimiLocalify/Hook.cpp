@@ -2749,18 +2749,30 @@ namespace HoshimiLocal::HookMain {
         return match ? &photoHeaderTitles[textComponent] : nullptr;
     }
 
-    // Left edge (x) of a RectTransform in parent space: anchoredPosition.x - pivot.x * width,
-    // the same convention as the other rect fixes in this file.
-    bool ReadPhotoHeaderLeftEdge(void* rectTransform, float* outLeft) {
-        if (!rectTransform || !outLeft) return false;
+    // Left edge (x) of a RectTransform in the parent's space, honouring anchors:
+    // parentLeft + anchorMin.x * parentWidth + anchoredPosition.x - pivot.x * width.
+    // parentLeft (-parentPivot.x * parentWidth) is identical for every sibling (one parent),
+    // so it cancels and is left out; the caller's reference frame is the same for all of them.
+    // width = rect width, or sizeDelta.x + (anchorMax.x - anchorMin.x) * parentWidth when stretched.
+    bool ReadPhotoHeaderLeftEdge(void* rectTransform, void* parentTransform, float parentWidth, float* outLeft) {
+        if (!rectTransform || !parentTransform || !outLeft) return false;
         static auto get_pivot = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_pivot");
-        if (!get_pivot) return false;
+        static auto get_anchorMin = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_anchorMin");
+        static auto get_anchorMax = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_anchorMax");
+        static auto get_rect = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_rect");
+        if (!get_pivot || !get_anchorMin || !get_anchorMax || !get_rect) return false;
         ImageDebugVector2 sd{};
         ImageDebugVector2 ap{};
         if (!ReadRectTransformVec2(rectTransform, true, &sd)) return false;
         if (!ReadRectTransformVec2(rectTransform, false, &ap)) return false;
         const auto pivot = get_pivot->Invoke<UnityResolve::UnityType::Vector2>(rectTransform);
-        *outLeft = ap.x - pivot.x * sd.x;
+        const auto anchorMin = get_anchorMin->Invoke<UnityResolve::UnityType::Vector2>(rectTransform);
+        const auto anchorMax = get_anchorMax->Invoke<UnityResolve::UnityType::Vector2>(rectTransform);
+        const float rectW = get_rect->Invoke<UnityResolve::UnityType::Rect>(rectTransform).fWidth;
+        const float width = (std::fabs(anchorMin.x - anchorMax.x) > 0.001f)
+                                ? sd.x + (anchorMax.x - anchorMin.x) * parentWidth
+                                : rectW;
+        *outLeft = anchorMin.x * parentWidth + ap.x - pivot.x * width;
         return true;
     }
 
@@ -2829,9 +2841,22 @@ namespace HoshimiLocal::HookMain {
             return;
         }
 
-        // Left edges of the power labels in the parent, in parent space.
+        static auto get_rect = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_rect");
+        if (!get_rect) return;
+        const float parentWidth = get_rect->Invoke<UnityResolve::UnityType::Rect>(parent).fWidth;
+
+        // Title's width and pivot are needed for the log line only (left edge comes from the helper).
+        const float titleWidth = get_rect->Invoke<UnityResolve::UnityType::Rect>(tr).fWidth;
+        const float titlePivotX = get_pivot->Invoke<UnityResolve::UnityType::Vector2>(tr).x;
+
+        // Left edges of the power labels in the parent, in parent space (same helper as the Title).
         float powerLeft = 0.0f, soloLeft = 0.0f, changeLeft = 0.0f;
+        float powerAnchorMinX = 0.0f, powerAnchorMaxX = 0.0f;
+        float soloAnchorMinX = 0.0f, soloAnchorMaxX = 0.0f;
+        float changeAnchorMinX = 0.0f, changeAnchorMaxX = 0.0f;
         bool havePower = false, haveSolo = false, haveChange = false;
+        static auto get_anchorMin = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_anchorMin");
+        static auto get_anchorMax = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_anchorMax");
         const int count = get_childCount->Invoke<int>(parent);
         for (int i = 0; i < count && i < 64; ++i) {
             void* child = get_child->Invoke<void*>(parent, i);
@@ -2840,31 +2865,35 @@ namespace HoshimiLocal::HookMain {
             if (name != "PowerLabel" && name != "SoloPower" && name != "ChangePower") continue;
             if (child == tr) continue;
             float left = 0.0f;
-            if (!ReadPhotoHeaderLeftEdge(child, &left)) continue;
-            if (name == "PowerLabel") { powerLeft = left; havePower = true; }
-            else if (name == "SoloPower") { soloLeft = left; haveSolo = true; }
-            else { changeLeft = left; haveChange = true; }
+            if (!ReadPhotoHeaderLeftEdge(child, parent, parentWidth, &left)) continue;
+            float amx = 0.0f, amx2 = 0.0f;
+            if (get_anchorMin && get_anchorMax) {
+                amx = get_anchorMin->Invoke<UnityResolve::UnityType::Vector2>(child).x;
+                amx2 = get_anchorMax->Invoke<UnityResolve::UnityType::Vector2>(child).x;
+            }
+            if (name == "PowerLabel") { powerLeft = left; powerAnchorMinX = amx; powerAnchorMaxX = amx2; havePower = true; }
+            else if (name == "SoloPower") { soloLeft = left; soloAnchorMinX = amx; soloAnchorMaxX = amx2; haveSolo = true; }
+            else { changeLeft = left; changeAnchorMinX = amx; changeAnchorMaxX = amx2; haveChange = true; }
         }
 
-        // Title's own left edge and width, in the parent's space.
-        ImageDebugVector2 ap{}, sd{};
-        if (!ReadRectTransformVec2(textComponent, false, &ap) || !ReadRectTransformVec2(textComponent, true, &sd)) {
+        // Title's own left edge, in the parent's space (same helper as the siblings).
+        float titleLeft = 0.0f;
+        if (!ReadPhotoHeaderLeftEdge(tr, parent, parentWidth, &titleLeft)) {
             ApplyPhotoHeaderTitleFallback(textComponent, info->designSize > 1.0f ? info->designSize : get_fontSize->Invoke<float>(textComponent));
             return;
         }
-        const auto titlePivot = get_pivot->Invoke<UnityResolve::UnityType::Vector2>(tr);
-        const float titleLeft = ap.x - titlePivot.x * sd.x;
+        float titleAnchorMinX = 0.0f, titleAnchorMaxX = 0.0f;
+        if (get_anchorMin && get_anchorMax) {
+            titleAnchorMinX = get_anchorMin->Invoke<UnityResolve::UnityType::Vector2>(tr).x;
+            titleAnchorMaxX = get_anchorMax->Invoke<UnityResolve::UnityType::Vector2>(tr).x;
+        }
 
-        // The sibling that starts furthest left wins.
+        // The sibling that starts furthest left wins: plain minimum over the ones read.
         float siblingLeft = 0.0f;
         bool haveSibling = false;
-        if (havePower || haveSolo || haveChange) {
-            haveSibling = true;
-            siblingLeft = powerLeft;
-            if (haveSolo && (!havePower || soloLeft < siblingLeft)) siblingLeft = soloLeft;
-            if (haveChange && (!havePower || changeLeft < siblingLeft)) siblingLeft = changeLeft;
-            if (!havePower && haveChange && soloLeft < changeLeft) siblingLeft = soloLeft;
-        }
+        if (havePower) { siblingLeft = powerLeft; haveSibling = true; }
+        if (haveSolo && (!haveSibling || soloLeft < siblingLeft)) { siblingLeft = soloLeft; haveSibling = true; }
+        if (haveChange && (!haveSibling || changeLeft < siblingLeft)) { siblingLeft = changeLeft; haveSibling = true; }
 
         const float currentSize = get_fontSize->Invoke<float>(textComponent);
         if (info->designSize <= 1.0f) info->designSize = currentSize; // capture once per instance
@@ -2876,7 +2905,7 @@ namespace HoshimiLocal::HookMain {
             static int logCount = 0;
             if (logCount < 40 && logged.insert(textComponent).second) {
                 ++logCount;
-                Log::InfoFmt("[PhotoHeader] title w=%.1f no readable sibling geometry; using TMP auto-size", sd.x);
+                Log::InfoFmt("[PhotoHeader] title w=%.1f no readable sibling geometry; using TMP auto-size", titleWidth);
             }
             ApplyPhotoHeaderTitleFallback(textComponent, design);
             return;
@@ -2917,8 +2946,12 @@ namespace HoshimiLocal::HookMain {
         static int logCount = 0;
         if (logCount < 40 && logged.insert(textComponent).second) {
             ++logCount;
-            Log::InfoFmt("[PhotoHeader] title left=%.1f w=%.1f pivotX=%.2f | powerLeft=%.1f soloLeft=%.1f changeLeft=%.1f | available=%.1f preferred=%.1f design=%.1f fontSize=%.1f",
-                         titleLeft, sd.x, titlePivot.x, powerLeft, soloLeft, changeLeft, available, preferredWidth, design, newSize);
+            Log::InfoFmt("[PhotoHeader] title left=%.1f w=%.1f pivotX=%.2f aMin=%.2f aMax=%.2f | powerLeft=%.1f aMin=%.2f aMax=%.2f | soloLeft=%.1f aMin=%.2f aMax=%.2f | changeLeft=%.1f aMin=%.2f aMax=%.2f | parentW=%.1f | available=%.1f preferred=%.1f design=%.1f fontSize=%.1f",
+                         titleLeft, titleWidth, titlePivotX, titleAnchorMinX, titleAnchorMaxX,
+                         powerLeft, powerAnchorMinX, powerAnchorMaxX,
+                         soloLeft, soloAnchorMinX, soloAnchorMaxX,
+                         changeLeft, changeAnchorMinX, changeAnchorMaxX,
+                         parentWidth, available, preferredWidth, design, newSize);
         }
     }
 
@@ -3362,6 +3395,8 @@ namespace HoshimiLocal::HookMain {
         if (PhotoDevelopingSlot(textComponent, origText)) return;
         // Sort / Filter sheet labels are sized by FitFilterSheetLabel (#25).
         if (GetFilterSheetLabelInfo(textComponent)) return;
+        // Photo Settings header titles are sized by FitPhotoHeaderTitle (#28).
+        if (GetPhotoHeaderTitleInfo(textComponent)) return;
         static auto set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
         static auto set_fontSizeMin = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMin", {"System.Single"});
         static auto set_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMax", {"System.Single"});
@@ -4327,6 +4362,7 @@ namespace HoshimiLocal::HookMain {
     DEFINE_HOOK(void, TMP_Text_SetText_1, (void* self, Il2cppString* sourceText, void* mtd)) {
         DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         FilterSheetCellLabelOnExit filterSheetCellLabelOnExit{self};
+        PhotoHeaderTitleOnExit photoHeaderTitleOnExit{self};
         if (!sourceText) {
             return TMP_Text_SetText_1_Orig(self, sourceText, mtd);
         }
