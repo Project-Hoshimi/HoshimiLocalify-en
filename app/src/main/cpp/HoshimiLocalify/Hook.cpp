@@ -2861,11 +2861,10 @@ namespace HoshimiLocal::HookMain {
         static auto set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
         static auto get_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableAutoSizing");
         static auto set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
-        static auto get_pivot = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_pivot");
         if (!get_transform || !get_parent || !get_childCount || !get_child ||
             !get_fontSize || !set_fontSize || !get_preferredWidth ||
             !get_enableWordWrapping || !set_enableWordWrapping ||
-            !get_enableAutoSizing || !set_enableAutoSizing || !get_pivot) return;
+            !get_enableAutoSizing || !set_enableAutoSizing) return;
 
         static thread_local bool busy = false;
         if (busy) return;
@@ -2884,18 +2883,9 @@ namespace HoshimiLocal::HookMain {
         if (!get_rect) return;
         const float parentWidth = get_rect->Invoke<UnityResolve::UnityType::Rect>(parent).fWidth;
 
-        // Title's width, pivot, and anchors are needed for the log line only (left edge comes from the helper).
-        const float titleWidth = get_rect->Invoke<UnityResolve::UnityType::Rect>(tr).fWidth;
-        const float titlePivotX = get_pivot->Invoke<UnityResolve::UnityType::Vector2>(tr).x;
-
-        // Left edges of the power labels in the parent, in parent space (same helper as the Title).
-        float powerLeft = 0.0f, soloLeft = 0.0f, changeLeft = 0.0f;
-        float powerAnchorMinX = 0.0f, powerAnchorMaxX = 0.0f;
-        float soloAnchorMinX = 0.0f, soloAnchorMaxX = 0.0f;
-        float changeAnchorMinX = 0.0f, changeAnchorMaxX = 0.0f;
-        bool havePower = false, haveSolo = false, haveChange = false;
-        static auto get_anchorMin = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_anchorMin");
-        static auto get_anchorMax = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_anchorMax");
+        // Left edge of the furthest-left power label, in parent space (same helper as the Title).
+        float siblingLeft = 0.0f;
+        bool haveSibling = false;
         const int count = get_childCount->Invoke<int>(parent);
         for (int i = 0; i < count && i < 64; ++i) {
             void* child = get_child->Invoke<void*>(parent, i);
@@ -2904,14 +2894,7 @@ namespace HoshimiLocal::HookMain {
             if (name != "PowerLabel" && name != "SoloPower" && name != "ChangePower") continue;
             float left = 0.0f;
             if (!ReadPhotoHeaderLeftEdge(child, parent, parentWidth, &left)) continue;
-            float amx = 0.0f, amx2 = 0.0f;
-            if (get_anchorMin && get_anchorMax) {
-                amx = get_anchorMin->Invoke<UnityResolve::UnityType::Vector2>(child).x;
-                amx2 = get_anchorMax->Invoke<UnityResolve::UnityType::Vector2>(child).x;
-            }
-            if (name == "PowerLabel") { powerLeft = left; powerAnchorMinX = amx; powerAnchorMaxX = amx2; havePower = true; }
-            else if (name == "SoloPower") { soloLeft = left; soloAnchorMinX = amx; soloAnchorMaxX = amx2; haveSolo = true; }
-            else { changeLeft = left; changeAnchorMinX = amx; changeAnchorMaxX = amx2; haveChange = true; }
+            if (!haveSibling || left < siblingLeft) { siblingLeft = left; haveSibling = true; }
         }
 
         // Title's own left edge, in the parent's space (same helper as the siblings).
@@ -2920,27 +2903,9 @@ namespace HoshimiLocal::HookMain {
             ApplyPhotoHeaderTitleFallback(textComponent, info->designSize > 1.0f ? info->designSize : get_fontSize->Invoke<float>(textComponent));
             return;
         }
-        float titleAnchorMinX = 0.0f, titleAnchorMaxX = 0.0f;
-        if (get_anchorMin && get_anchorMax) {
-            titleAnchorMinX = get_anchorMin->Invoke<UnityResolve::UnityType::Vector2>(tr).x;
-            titleAnchorMaxX = get_anchorMax->Invoke<UnityResolve::UnityType::Vector2>(tr).x;
-        }
-
-        // The sibling that starts furthest left wins: plain minimum over the ones read.
-        float siblingLeft = 0.0f;
-        bool haveSibling = false;
-        if (havePower) { siblingLeft = powerLeft; haveSibling = true; }
-        if (haveSolo && (!haveSibling || soloLeft < siblingLeft)) { siblingLeft = soloLeft; haveSibling = true; }
-        if (haveChange && (!haveSibling || changeLeft < siblingLeft)) { siblingLeft = changeLeft; haveSibling = true; }
 
         if (!haveSibling) {
             // Sibling geometry unreadable: TMP auto-size, 50%–100% of the design size.
-            static std::unordered_set<void*> logged;
-            static int logCount = 0;
-            if (logCount < 40 && logged.insert(textComponent).second) {
-                ++logCount;
-                Log::InfoFmt("[PhotoHeader] title w=%.1f no readable sibling geometry; using TMP auto-size", titleWidth);
-            }
             ApplyPhotoHeaderTitleFallback(textComponent, design);
             return;
         }
@@ -2976,20 +2941,6 @@ namespace HoshimiLocal::HookMain {
         // The font is at the design size right now, so compare against that: the size read at
         // entry is stale (it is the fitted size of the previous run) and must not gate the set.
         set_fontSize->Invoke<void>(textComponent, newSize);
-        const float finalSize = get_fontSize->Invoke<float>(textComponent);
-
-        static int logCount = 0;
-        if (logCount < 60) {
-            ++logCount;
-            static auto get_alignment = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_alignment");
-            const int alignment = (get_alignment && textComponent) ? get_alignment->Invoke<int>(textComponent) : -1;
-            Log::InfoFmt("[PhotoHeader] title left=%.1f w=%.1f pivotX=%.2f aMin=%.2f aMax=%.2f | powerLeft=%.1f aMin=%.2f aMax=%.2f | soloLeft=%.1f aMin=%.2f aMax=%.2f | changeLeft=%.1f aMin=%.2f aMax=%.2f | parentW=%.1f | available=%.1f preferred=%.1f design=%.1f entrySize=%.1f fontSize=%.1f finalSize=%.1f align=%d",
-                         titleLeft, titleWidth, titlePivotX, titleAnchorMinX, titleAnchorMaxX,
-                         powerLeft, powerAnchorMinX, powerAnchorMaxX,
-                         soloLeft, soloAnchorMinX, soloAnchorMaxX,
-                         changeLeft, changeAnchorMinX, changeAnchorMaxX,
-                         parentWidth, available, preferredWidth, design, entrySize, newSize, finalSize, alignment);
-        }
     }
 
     // Runs the photo-header title fit when a text hook returns, on every exit path, after the setter.
