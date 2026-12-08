@@ -1761,6 +1761,180 @@ namespace HoshimiLocal::HookMain {
         busy = false;
     }
 
+    // Issue #20: the Interact Lv screen's three English labels overflow their
+    // boxes. Header title "LevelLabel" is a 134-wide centred box with
+    // characterSpacing 30 sized for JP; character-card name " Name" sits under
+    // the card's top-right corner icon in a 40-tall right-anchored one-line box,
+    // so it gets a taller box below the icon, centred between the portrait and
+    // the right edge; card "EnjoyLevelText" is a 73-wide left-aligned
+    // box. Also covers the Performance screen badge (shares CompanyLevelView/
+    // GaugeRoot/InfoView), including its "PointLabel". The badge guard checks
+    // style, not just width, because the game resets characterSpacing and
+    // autosize between passes, leaving a width-only guard unable to re-apply.
+    void FitCompanyEnjoyLabels(void* textComponent) {
+        if (!textComponent) return;
+        auto klass = Il2cppUtils::get_class_from_instance(textComponent);
+        if (!klass || !klass->name ||
+            (strcmp(klass->name, "SolisText") != 0 && strcmp(klass->name, "TextMeshProUGUI") != 0)) return;
+        const std::string objName = GetUnityObjectName(textComponent);
+        const bool isHeader = objName == "LevelLabel";
+        const bool isCardName = objName == " Name";
+        const bool isCardLevel = objName == "EnjoyLevelText";
+        const bool isPointLabel = objName == "PointLabel";
+        const bool isMissionTitle = objName == "Title";
+        if (!isHeader && !isCardName && !isCardLevel && !isPointLabel && !isMissionTitle) return;
+        const std::string path = GetUnityComponentPath(textComponent);
+        if (isHeader) {
+            if (path.find("CompanyLevelView/GaugeRoot/InfoView/LevelLabel") == std::string::npos) return;
+        } else if (isMissionTitle) {
+            // Performance task card title: long EN titles run over the card's
+            // right-side tower icon; shrink the box to the text area.
+            if (path.find("CompanyTrustMissionListCell") == std::string::npos) return;
+            if (path.find("/Button/Title [component=Title]") == std::string::npos) return;
+        } else if (isPointLabel) {
+            if (path.find("CompanyLevelView/GaugeRoot/InfoView/PointLabel") == std::string::npos) return;
+        } else {
+            if (path.find("CompanyEnjoyCharacterListCell") == std::string::npos) return;
+            if (isCardName && path.find("/CharacterCell/ Name") == std::string::npos) return;
+            if (isCardLevel && path.find("/GaugeBack/EnjoyLevelText") == std::string::npos) return;
+        }
+
+        static auto get_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableAutoSizing");
+        if (!get_enableAutoSizing) return;
+        // Already autosizing → skip card targets (applied on an earlier set_text).
+        // Badge targets (header, point label) must re-apply even when autosizing is
+        // on, because the game can reset characterSpacing / autosize between passes.
+        // The mission-title target keeps its height guard instead: the prefab ships
+        // with autosize already on, so that flag cannot signal "already applied".
+        if (!isHeader && !isPointLabel && !isMissionTitle) {
+            if (get_enableAutoSizing->Invoke<bool>(textComponent)) return;
+        }
+
+        static thread_local bool busy = false;
+        if (busy) return;
+        busy = true;
+
+        static auto get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
+        static auto get_pivot = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_pivot");
+        static auto set_sizeDelta = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_sizeDelta", {"UnityEngine.Vector2"});
+        static auto set_anchoredPosition = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_anchoredPosition", {"UnityEngine.Vector2"});
+        static auto set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+        static auto set_alignment = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_alignment", {"TMPro.TextAlignmentOptions"});
+        static auto set_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMax", {"System.Single"});
+        static auto set_fontSizeMin = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMin", {"System.Single"});
+        static auto set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
+        static auto set_characterSpacing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_characterSpacing", {"System.Single"});
+        static auto get_characterSpacing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_characterSpacing");
+        static auto get_fontSize = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSize");
+        static auto set_lineSpacing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_lineSpacing", {"System.Single"});
+        if (!get_transform || !get_pivot || !set_sizeDelta || !set_anchoredPosition ||
+            !set_enableWordWrapping || !set_alignment || !set_fontSizeMax || !set_fontSizeMin || !set_enableAutoSizing ||
+            !set_characterSpacing || !get_characterSpacing || !get_fontSize || !set_lineSpacing) {
+            busy = false;
+            return;
+        }
+
+        ImageDebugVector2 sd{};
+        if (!ReadRectTransformVec2(textComponent, true, &sd)) { busy = false; return; }
+        ImageDebugVector2 ap{};
+        if (!ReadRectTransformVec2(textComponent, false, &ap)) { busy = false; return; }
+
+        // Already applied: three-part style guard for badge targets (width + autosize + spacing),
+        // width/sizeDelta guards for card targets.
+        if (isHeader && sd.x >= 239.5f && get_enableAutoSizing->Invoke<bool>(textComponent) && get_characterSpacing->Invoke<float>(textComponent) <= 0.5f) { busy = false; return; }
+        if (isPointLabel && sd.x >= 259.5f && get_enableAutoSizing->Invoke<bool>(textComponent) && get_characterSpacing->Invoke<float>(textComponent) <= 0.5f) { busy = false; return; }
+        if (isCardName && sd.y >= 89.5f) { busy = false; return; }
+        if (isCardLevel && sd.x >= 119.5f) { busy = false; return; }
+        if (isMissionTitle && sd.y >= 89.5f) { busy = false; return; }
+
+        void* tr = get_transform->Invoke<void*>(textComponent);
+        if (!tr) { busy = false; return; }
+        const auto pivot = get_pivot->Invoke<UnityResolve::UnityType::Vector2>(tr);
+
+        const float rawDesign = get_fontSize->Invoke<float>(textComponent);
+        // Cached design font size for badge targets: autosize shrinks the font,
+        // so re-reads after the first application see a smaller value.
+        static float cachedHeaderDesign = 0.0f;
+        static float cachedPointDesign = 0.0f;
+        static float cachedMissionDesign = 0.0f;
+        float design = rawDesign;
+        if (isHeader) {
+            if (cachedHeaderDesign <= 0.0f && rawDesign > 0.0f) cachedHeaderDesign = rawDesign;
+            design = cachedHeaderDesign;
+        } else if (isPointLabel) {
+            if (cachedPointDesign <= 0.0f && rawDesign > 0.0f) cachedPointDesign = rawDesign;
+            design = cachedPointDesign;
+        } else if (isMissionTitle) {
+            if (cachedMissionDesign <= 0.0f && rawDesign > 0.0f) cachedMissionDesign = rawDesign;
+            design = cachedMissionDesign;
+        }
+        if (design <= 0.0f) { busy = false; return; }
+
+        if (isHeader) {
+            const float targetWidth = 240.0f;
+            const float centre = ap.x + sd.x * (0.5f - pivot.x);
+            set_sizeDelta->Invoke<void>(tr, UnityResolve::UnityType::Vector2(targetWidth, sd.y));
+            set_anchoredPosition->Invoke<void>(tr, UnityResolve::UnityType::Vector2(centre - targetWidth * (0.5f - pivot.x), ap.y));
+            set_characterSpacing->Invoke<void>(textComponent, 0.0f);
+            set_enableWordWrapping->Invoke<void>(textComponent, false);
+            set_alignment->Invoke<void>(textComponent, 4098);
+            set_fontSizeMax->Invoke<void>(textComponent, design);
+            set_fontSizeMin->Invoke<void>(textComponent, 14.0f);
+            set_enableAutoSizing->Invoke<void>(textComponent, true);
+        } else if (isPointLabel) {
+            const float targetWidth = 260.0f;
+            const float centre = ap.x + sd.x * (0.5f - pivot.x);
+            set_sizeDelta->Invoke<void>(tr, UnityResolve::UnityType::Vector2(targetWidth, sd.y));
+            set_anchoredPosition->Invoke<void>(tr, UnityResolve::UnityType::Vector2(centre - targetWidth * (0.5f - pivot.x), ap.y));
+            set_characterSpacing->Invoke<void>(textComponent, 0.0f);
+            set_enableWordWrapping->Invoke<void>(textComponent, false);
+            set_alignment->Invoke<void>(textComponent, 4098);
+            set_fontSizeMax->Invoke<void>(textComponent, design);
+            set_fontSizeMin->Invoke<void>(textComponent, 10.0f);
+            set_enableAutoSizing->Invoke<void>(textComponent, true);
+        } else if (isCardName) {
+            set_sizeDelta->Invoke<void>(tr, UnityResolve::UnityType::Vector2(186.0f, 90.0f));
+            set_anchoredPosition->Invoke<void>(tr, UnityResolve::UnityType::Vector2(-22.0f, -100.0f));
+            set_enableWordWrapping->Invoke<void>(textComponent, true);
+            set_alignment->Invoke<void>(textComponent, 4098);
+            set_fontSizeMax->Invoke<void>(textComponent, design);
+            set_fontSizeMin->Invoke<void>(textComponent, 20.0f);
+            set_enableAutoSizing->Invoke<void>(textComponent, true);
+        } else if (isMissionTitle) {
+            // Keep the box's left edge where it is (pivot-aware) and end it
+            // left of the tower icon: width 225. Long titles wrap onto two
+            // lines: height 90 centred on y = 83 with -30 line spacing
+            // (word wrapping on).
+            const float leftEdge = ap.x - sd.x * pivot.x;
+            set_sizeDelta->Invoke<void>(tr, UnityResolve::UnityType::Vector2(225.0f, 90.0f));
+            set_anchoredPosition->Invoke<void>(tr, UnityResolve::UnityType::Vector2(leftEdge + 225.0f * pivot.x, 83.0f - 90.0f * (0.5f - pivot.y)));
+            set_lineSpacing->Invoke<void>(textComponent, -30.0f);
+            set_characterSpacing->Invoke<void>(textComponent, 0.0f);
+            set_enableWordWrapping->Invoke<void>(textComponent, true);
+            set_alignment->Invoke<void>(textComponent, 4097);
+            set_fontSizeMax->Invoke<void>(textComponent, design);
+            set_fontSizeMin->Invoke<void>(textComponent, 24.0f);
+            set_enableAutoSizing->Invoke<void>(textComponent, true);
+        } else {
+            const float targetWidth = 120.0f;
+            set_sizeDelta->Invoke<void>(tr, UnityResolve::UnityType::Vector2(targetWidth, sd.y));
+            set_enableWordWrapping->Invoke<void>(textComponent, false);
+            set_alignment->Invoke<void>(textComponent, 4097);
+            set_fontSizeMax->Invoke<void>(textComponent, design);
+            set_fontSizeMin->Invoke<void>(textComponent, 12.0f);
+            set_enableAutoSizing->Invoke<void>(textComponent, true);
+        }
+
+        static int logCount = 0;
+        if (logCount < 6) {
+            ++logCount;
+            Log::InfoFmt("[CompanyEnjoyLabel] obj=%s path=%s sd=(%.1f,%.1f) ap=(%.1f,%.1f) pivot=%.2f design=%.2f spacing=%.1f",
+                         objName.c_str(), path.c_str(), sd.x, sd.y, ap.x, ap.y, pivot.x, design,
+                         get_characterSpacing->Invoke<float>(textComponent));
+        }
+        busy = false;
+    }
+
     // The game strips '\n' from some strings before showing them on one line
     // (story header title, character short profiles). Harmless for JP, but our
     // multi-line EN translations come out glued ("ActuallyWant"). Map each
@@ -2599,6 +2773,7 @@ namespace HoshimiLocal::HookMain {
         FitCallHistorySheetTitle(textComponent, text);
         FitOfficePointLabel(textComponent);
         FitSalaryActivityTitle(textComponent);
+        FitCompanyEnjoyLabels(textComponent);
         FitDeckSupportPhotoAbilityName(textComponent);
         FitDeckPhotoEditAbilityName(textComponent, text);
         FitFilterSheetLabel(textComponent);
