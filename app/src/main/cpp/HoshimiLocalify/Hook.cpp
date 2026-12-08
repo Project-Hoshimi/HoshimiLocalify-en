@@ -2704,6 +2704,253 @@ namespace HoshimiLocal::HookMain {
         }
     };
 
+    // Issue #28: on the Photo Settings screen (DeckPhotoEditScreen) the translated idol name
+    // ("Title") is wider than the gap to the power labels (PowerLabel / SoloPower / ChangePower)
+    // and overflows into them. Keep it on one line and shrink the font until it ends 16 units
+    // left of the sibling that starts furthest left, clamped to 50%–100% of the design size.
+    struct PhotoHeaderTitleInfo {
+        int instanceId;
+        bool match;
+        float designSize; // captured once per instance, never re-captured (never ratchets)
+    };
+    static std::unordered_map<void*, PhotoHeaderTitleInfo> photoHeaderTitles;
+
+    PhotoHeaderTitleInfo* GetPhotoHeaderTitleInfo(void* textComponent) {
+        if (!textComponent) return nullptr;
+        auto klass = Il2cppUtils::get_class_from_instance(textComponent);
+        if (!klass || !klass->name ||
+            (strcmp(klass->name, "SolisText") != 0 && strcmp(klass->name, "TextMeshProUGUI") != 0)) return nullptr;
+
+        static auto getInstanceId = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Object", "GetInstanceID");
+        if (!getInstanceId) return nullptr;
+        int id = getInstanceId->Invoke<int>(textComponent);
+
+        auto cached = photoHeaderTitles.find(textComponent);
+        if (cached != photoHeaderTitles.end() && cached->second.instanceId == id) {
+            if (cached->second.match) return &cached->second;
+            return nullptr;
+        }
+        static auto get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
+        if (!get_transform) return nullptr;
+        void* tr = get_transform->Invoke<void*>(textComponent);
+        if (!tr) return nullptr;
+        if (GetUnityObjectName(tr) != "Title") {
+            if (photoHeaderTitles.size() < 4096) {
+                photoHeaderTitles[textComponent] = {id, false, 0.0f};
+            }
+            return nullptr;
+        }
+        // The Photo Settings screen root sits deeper than GetUnityComponentPath's default depth.
+        const std::string path = GetUnityTransformPath(tr, 30);
+        const bool match = path.find("DeckPhotoEditScreen") != std::string::npos &&
+                           path.find("/Views/") != std::string::npos;
+        
+        // Capture design size the first time we see this instance, before any modification.
+        static auto get_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableAutoSizing");
+        static auto get_fontSize = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSize");
+        static auto get_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSizeMax");
+        float designSize = 0.0f;
+        if (get_enableAutoSizing && get_fontSizeMax && get_fontSize) {
+            if (get_enableAutoSizing->Invoke<bool>(textComponent)) {
+                designSize = get_fontSizeMax->Invoke<float>(textComponent);
+            } else {
+                designSize = get_fontSize->Invoke<float>(textComponent);
+            }
+        }
+        
+        if (photoHeaderTitles.size() > 4096) photoHeaderTitles.clear();
+        photoHeaderTitles[textComponent] = {id, match, designSize};
+        return match ? &photoHeaderTitles[textComponent] : nullptr;
+    }
+
+    // Left edge (x) of a RectTransform in the parent's space.
+    // Formula: localPosition.x + rect.x (rect xMin = -pivot.x * width).
+    // All rects share the same parent, so they are directly comparable.
+    bool ReadPhotoHeaderLeftEdge(void* rectTransform, void* parentTransform, float parentWidth, float* outLeft) {
+        if (!rectTransform || !parentTransform || !outLeft) return false;
+        static auto get_localPosition = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_localPosition");
+        static auto get_rect = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_rect");
+        if (!get_localPosition || !get_rect) return false;
+        
+        const auto localPos = get_localPosition->Invoke<UnityResolve::UnityType::Vector3>(rectTransform);
+        const float rectX = get_rect->Invoke<UnityResolve::UnityType::Rect>(rectTransform).fX;
+        *outLeft = localPos.x + rectX;
+        return true;
+    }
+
+    // Same rule GetPhotoHeaderTitleInfo uses to capture the design size: fontSizeMax while TMP
+    // auto-sizing is on, otherwise fontSize.
+    bool ReadPhotoHeaderDesignSize(void* textComponent, float* outDesign) {
+        if (!textComponent || !outDesign) return false;
+        static auto get_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableAutoSizing");
+        static auto get_fontSize = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSize");
+        static auto get_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSizeMax");
+        if (!get_enableAutoSizing || !get_fontSize || !get_fontSizeMax) return false;
+        *outDesign = get_enableAutoSizing->Invoke<bool>(textComponent)
+                         ? get_fontSizeMax->Invoke<float>(textComponent)
+                         : get_fontSize->Invoke<float>(textComponent);
+        return true;
+    }
+
+    // Returns a design size safe to apply (> 1.0). When the cached value is invalid (e.g. the
+    // getters failed while the component was not initialised yet), re-captures it with the same
+    // rule and stores the new value in the cache entry if it is > 1.0. Returns false (caller must
+    // not change the font) when the size is still invalid.
+    bool ResolvePhotoHeaderDesignSize(PhotoHeaderTitleInfo* info, void* textComponent, float* outDesign) {
+        if (!info || !outDesign) return false;
+        if (info->designSize > 1.0f) {
+            *outDesign = info->designSize;
+            return true;
+        }
+        float design = 0.0f;
+        if (ReadPhotoHeaderDesignSize(textComponent, &design) && design > 1.0f) {
+            info->designSize = design;
+            *outDesign = design;
+            return true;
+        }
+        return false;
+    }
+
+    void ApplyPhotoHeaderTitleFallback(void* textComponent, float design) {
+        if (!textComponent || design <= 1.0f) return;
+        static auto set_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMax", {"System.Single"});
+        static auto get_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSizeMax");
+        static auto set_fontSizeMin = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMin", {"System.Single"});
+        static auto get_fontSizeMin = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSizeMin");
+        static auto set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
+        static auto get_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableAutoSizing");
+        static auto set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+        static auto get_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableWordWrapping");
+        if (!set_fontSizeMax || !get_fontSizeMax || !set_fontSizeMin || !get_fontSizeMin ||
+            !set_enableAutoSizing || !get_enableAutoSizing ||
+            !set_enableWordWrapping || !get_enableWordWrapping) return;
+
+        // One line: never wrap, TMP auto-size from 50% to 100% of the design size.
+        if (get_enableWordWrapping->Invoke<bool>(textComponent)) {
+            set_enableWordWrapping->Invoke<void>(textComponent, false);
+        }
+        if (std::fabs(get_fontSizeMax->Invoke<float>(textComponent) - design) > 0.01f) {
+            set_fontSizeMax->Invoke<void>(textComponent, design);
+        }
+        if (std::fabs(get_fontSizeMin->Invoke<float>(textComponent) - design * 0.5f) > 0.01f) {
+            set_fontSizeMin->Invoke<void>(textComponent, design * 0.5f);
+        }
+        if (!get_enableAutoSizing->Invoke<bool>(textComponent)) {
+            set_enableAutoSizing->Invoke<void>(textComponent, true);
+        }
+    }
+
+    // Runs after the translated text has been set, so the preferred width is measured on it.
+    void FitPhotoHeaderTitle(void* textComponent) {
+        if (!textComponent) return;
+        auto* info = GetPhotoHeaderTitleInfo(textComponent);
+        if (!info) return;
+
+        // Never apply an invalid design size (≤ 1.0): re-capture once, and bail if still invalid.
+        float design = 0.0f;
+        if (!ResolvePhotoHeaderDesignSize(info, textComponent, &design)) return;
+
+        static auto get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
+        static auto get_parent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_parent");
+        static auto get_childCount = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_childCount");
+        static auto get_child = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "GetChild", {"System.Int32"});
+        static auto get_fontSize = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSize");
+        static auto set_fontSize = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSize", {"System.Single"});
+        static auto get_preferredWidth = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_preferredWidth");
+        static auto get_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableWordWrapping");
+        static auto set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+        static auto get_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableAutoSizing");
+        static auto set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
+        if (!get_transform || !get_parent || !get_childCount || !get_child ||
+            !get_fontSize || !set_fontSize || !get_preferredWidth ||
+            !get_enableWordWrapping || !set_enableWordWrapping ||
+            !get_enableAutoSizing || !set_enableAutoSizing) return;
+
+        static thread_local bool busy = false;
+        if (busy) return;
+        ScopedThreadFlag busyGuard(busy);
+
+        void* tr = get_transform->Invoke<void*>(textComponent);
+        if (!tr) return;
+        void* parent = get_parent->Invoke<void*>(tr);
+        if (!parent) {
+            // Design size unknown: fall back to TMP auto-size on the current font size.
+            ApplyPhotoHeaderTitleFallback(textComponent, get_fontSize->Invoke<float>(textComponent));
+            return;
+        }
+
+        static auto get_rect = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_rect");
+        if (!get_rect) return;
+        const float parentWidth = get_rect->Invoke<UnityResolve::UnityType::Rect>(parent).fWidth;
+
+        // Left edge of the furthest-left power label, in parent space (same helper as the Title).
+        float siblingLeft = 0.0f;
+        bool haveSibling = false;
+        const int count = get_childCount->Invoke<int>(parent);
+        for (int i = 0; i < count && i < 64; ++i) {
+            void* child = get_child->Invoke<void*>(parent, i);
+            if (!child || !IsNativeObjectAlive(child)) continue;
+            const std::string name = GetUnityObjectName(child);
+            if (name != "PowerLabel" && name != "SoloPower" && name != "ChangePower") continue;
+            float left = 0.0f;
+            if (!ReadPhotoHeaderLeftEdge(child, parent, parentWidth, &left)) continue;
+            if (!haveSibling || left < siblingLeft) { siblingLeft = left; haveSibling = true; }
+        }
+
+        // Title's own left edge, in the parent's space (same helper as the siblings).
+        float titleLeft = 0.0f;
+        if (!ReadPhotoHeaderLeftEdge(tr, parent, parentWidth, &titleLeft)) {
+            ApplyPhotoHeaderTitleFallback(textComponent, info->designSize > 1.0f ? info->designSize : get_fontSize->Invoke<float>(textComponent));
+            return;
+        }
+
+        if (!haveSibling) {
+            // Sibling geometry unreadable: TMP auto-size, 50%–100% of the design size.
+            ApplyPhotoHeaderTitleFallback(textComponent, design);
+            return;
+        }
+
+        const float entrySize = get_fontSize->Invoke<float>(textComponent);
+        const float available = siblingLeft - titleLeft - 16.0f;
+        if (available <= 1.0f) {
+            ApplyPhotoHeaderTitleFallback(textComponent, design);
+            return;
+        }
+
+        // Keep it on one line and measure the preferred width at the design size.
+        if (get_enableWordWrapping->Invoke<bool>(textComponent)) {
+            set_enableWordWrapping->Invoke<void>(textComponent, false);
+        }
+        if (get_enableAutoSizing->Invoke<bool>(textComponent)) {
+            set_enableAutoSizing->Invoke<void>(textComponent, false);
+        }
+        if (std::fabs(entrySize - design) > 0.01f) {
+            set_fontSize->Invoke<void>(textComponent, design);
+        }
+
+        float preferredWidth = get_preferredWidth->Invoke<float>(textComponent);
+        if (preferredWidth <= 1.0f) {
+            ApplyPhotoHeaderTitleFallback(textComponent, design);
+            return;
+        }
+
+        float scale = available / preferredWidth;
+        if (scale > 1.0f) scale = 1.0f;
+        if (scale < 0.5f) scale = 0.5f;
+        const float newSize = design * scale;
+        // The font is at the design size right now, so compare against that: the size read at
+        // entry is stale (it is the fitted size of the previous run) and must not gate the set.
+        set_fontSize->Invoke<void>(textComponent, newSize);
+    }
+
+    // Runs the photo-header title fit when a text hook returns, on every exit path, after the setter.
+    struct PhotoHeaderTitleOnExit {
+        void* self;
+        ~PhotoHeaderTitleOnExit() {
+            if (self) FitPhotoHeaderTitle(self);
+        }
+    };
+
     void FitFilterSheetLabel(void* textComponent) {
         auto* info = GetFilterSheetLabelInfo(textComponent);
         if (!info) return;
@@ -3136,6 +3383,8 @@ namespace HoshimiLocal::HookMain {
         if (PhotoDevelopingSlot(textComponent, origText)) return;
         // Sort / Filter sheet labels are sized by FitFilterSheetLabel (#25).
         if (GetFilterSheetLabelInfo(textComponent)) return;
+        // Photo Settings header titles are sized by FitPhotoHeaderTitle (#28).
+        if (GetPhotoHeaderTitleInfo(textComponent)) return;
         static auto set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
         static auto set_fontSizeMin = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMin", {"System.Single"});
         static auto set_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMax", {"System.Single"});
@@ -3988,6 +4237,7 @@ namespace HoshimiLocal::HookMain {
     DEFINE_HOOK(void, TMP_Text_PopulateTextBackingArray, (void* self, UnityResolve::UnityType::String* text, int start, int length)) {
         DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         FilterSheetCellLabelOnExit filterSheetCellLabelOnExit{self};
+        PhotoHeaderTitleOnExit photoHeaderTitleOnExit{self};
         if (!text || loveMeasuring || filterSheetMeasuringComponent == self) {
             return TMP_Text_PopulateTextBackingArray_Orig(self, text, start, length);
         }
@@ -4046,6 +4296,7 @@ namespace HoshimiLocal::HookMain {
     DEFINE_HOOK(void, TMP_Text_set_text, (void* self, Il2cppString* value, void* mtd)) {
         DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         FilterSheetCellLabelOnExit filterSheetCellLabelOnExit{self};
+        PhotoHeaderTitleOnExit photoHeaderTitleOnExit{self};
         if (!value) {
             return TMP_Text_set_text_Orig(self, value, mtd);
         }
@@ -4099,6 +4350,7 @@ namespace HoshimiLocal::HookMain {
     DEFINE_HOOK(void, TMP_Text_SetText_1, (void* self, Il2cppString* sourceText, void* mtd)) {
         DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         FilterSheetCellLabelOnExit filterSheetCellLabelOnExit{self};
+        PhotoHeaderTitleOnExit photoHeaderTitleOnExit{self};
         if (!sourceText) {
             return TMP_Text_SetText_1_Orig(self, sourceText, mtd);
         }
@@ -4152,6 +4404,7 @@ namespace HoshimiLocal::HookMain {
     DEFINE_HOOK(void, TMP_Text_SetText_2, (void* self, Il2cppString* sourceText, bool syncTextInputBox, void* mtd)) {
         DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         FilterSheetCellLabelOnExit filterSheetCellLabelOnExit{self};
+        PhotoHeaderTitleOnExit photoHeaderTitleOnExit{self};
 		if (!sourceText) {
 			return TMP_Text_SetText_2_Orig(self, sourceText, syncTextInputBox, mtd);
 		}
@@ -4323,6 +4576,7 @@ namespace HoshimiLocal::HookMain {
     DEFINE_HOOK(void, TMP_Text_SetCharArray, (void* self, void* charArray, int start, int count, void* mtd)) {
         DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         FilterSheetCellLabelOnExit filterSheetCellLabelOnExit{self};
+        PhotoHeaderTitleOnExit photoHeaderTitleOnExit{self};
         if (charArray && start >= 0 && count > 0) {
             // IL2CPP char[] elements are uint16_t (UTF-16)
             auto arr = reinterpret_cast<UnityResolve::UnityType::Array<uint16_t>*>(charArray);
