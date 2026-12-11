@@ -3092,6 +3092,485 @@ namespace HoshimiLocal::HookMain {
         busy = false;
     }
 
+    // ── CoreFanRate label-width narrowing helper ──────────────────────────
+    // Measures the widest expected value ("100.0%") instead of the current
+    // value text, then shrinks the label if its right edge crosses the limit.
+    // valueComponent: the CoreFanRateValue TMP_Text component.
+    // labelTransform: the CoreFanRate RectTransform (label).
+    // trigger: which path fired this call ("value" or "label"), for logging.
+    static void NarrowCoreFanRateLabel(void* valueComponent, void* labelTransform,
+                                       const char* trigger) {
+        static int coreFanRateFitLogCount = 0;
+
+        if (!valueComponent || !labelTransform) return;
+
+        static auto get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
+        static auto get_parent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_parent");
+        static auto get_rect = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_rect");
+        static auto get_localPosition = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_localPosition");
+        static auto get_pivot = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_pivot");
+        static auto set_anchoredPosition = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_anchoredPosition", {"UnityEngine.Vector2"});
+        static auto set_sizeDelta = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_sizeDelta", {"UnityEngine.Vector2"});
+        static auto getPreferredValues = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "GetPreferredValues", {"System.String"});
+
+        if (!get_transform || !get_parent || !get_rect || !get_localPosition ||
+            !get_pivot || !getPreferredValues) {
+            if (coreFanRateFitLogCount < 30) {
+                ++coreFanRateFitLogCount;
+                Log::InfoFmt("[WorkResultFit] kind=CoreFanRateFit trigger=%s SKIP (method lookup failed)", trigger);
+            }
+            return;
+        }
+
+        void* valueTr = get_transform->Invoke<void*>(valueComponent);
+        if (!valueTr) {
+            if (coreFanRateFitLogCount < 30) {
+                ++coreFanRateFitLogCount;
+                Log::InfoFmt("[WorkResultFit] kind=CoreFanRateFit trigger=%s SKIP (no valueTr)", trigger);
+            }
+            return;
+        }
+
+        void* parentTr = get_parent->Invoke<void*>(valueTr);
+        if (!parentTr) {
+            if (coreFanRateFitLogCount < 30) {
+                ++coreFanRateFitLogCount;
+                Log::InfoFmt("[WorkResultFit] kind=CoreFanRateFit trigger=%s SKIP (no parentTr)", trigger);
+            }
+            return;
+        }
+
+        const auto parentRect = get_rect->Invoke<UnityResolve::UnityType::Rect>(parentTr);
+        if (parentRect.fWidth <= 1.0f) {
+            if (coreFanRateFitLogCount < 30) {
+                ++coreFanRateFitLogCount;
+                Log::InfoFmt("[WorkResultFit] kind=CoreFanRateFit trigger=%s SKIP (parentW=%.1f <= 1)", trigger, parentRect.fWidth);
+            }
+            return;
+        }
+
+        // Measure the widest expected value instead of the current text.
+        auto* probeStr = Il2cppString::New("100.0%");
+        if (!probeStr) {
+            if (coreFanRateFitLogCount < 30) {
+                ++coreFanRateFitLogCount;
+                Log::InfoFmt("[WorkResultFit] kind=CoreFanRateFit trigger=%s SKIP (null probe string)", trigger);
+            }
+            return;
+        }
+        const auto preferredVec = getPreferredValues->Invoke<UnityResolve::UnityType::Vector2>(
+            valueComponent, probeStr);
+        const float valueTextWidth = preferredVec.x;
+        if (valueTextWidth <= 0.0f) {
+            if (coreFanRateFitLogCount < 30) {
+                ++coreFanRateFitLogCount;
+                Log::InfoFmt("[WorkResultFit] kind=CoreFanRateFit trigger=%s SKIP (valW=%.1f <= 0)", trigger, valueTextWidth);
+            }
+            return;
+        }
+
+        const auto valueLocalPos = get_localPosition->Invoke<UnityResolve::UnityType::Vector3>(valueTr);
+        const auto valueRect = get_rect->Invoke<UnityResolve::UnityType::Rect>(valueTr);
+        const float valueRightEdge = valueLocalPos.x + valueRect.fX + valueRect.fWidth;
+        const float limit = valueRightEdge - valueTextWidth - 8.0f;
+
+        const auto labelLocalPos = get_localPosition->Invoke<UnityResolve::UnityType::Vector3>(labelTransform);
+        const auto labelRect = get_rect->Invoke<UnityResolve::UnityType::Rect>(labelTransform);
+        const float labelLeft = labelLocalPos.x + labelRect.fX;
+        const float labelRight = labelLeft + labelRect.fWidth;
+
+        if (labelRight > limit + 1.0f && (limit - labelLeft) > 10.0f) {
+            const float newWidth = limit - labelLeft;
+            const float excess = labelRect.fWidth - newWidth;
+            const auto pivot = get_pivot->Invoke<UnityResolve::UnityType::Vector2>(labelTransform);
+
+            ImageDebugVector2 sz{};
+            if (ReadRectTransformVec2(labelTransform, true, &sz)) {
+                sz.x -= excess;
+                if (set_sizeDelta) set_sizeDelta->Invoke<void>(labelTransform, UnityResolve::UnityType::Vector2(sz.x, sz.y));
+            }
+            ImageDebugVector2 ap{};
+            if (ReadRectTransformVec2(labelTransform, false, &ap)) {
+                ap.x -= excess * pivot.x;
+                if (set_anchoredPosition) set_anchoredPosition->Invoke<void>(labelTransform, UnityResolve::UnityType::Vector2(ap.x, ap.y));
+            }
+
+            if (coreFanRateFitLogCount < 30) {
+                ++coreFanRateFitLogCount;
+                Log::InfoFmt("[WorkResultFit] kind=CoreFanRateFit trigger=%s RESIZED labelL=%.1f labelR=%.1f limit=%.1f valW=%.1f w=%.1f->%.1f",
+                             trigger, labelLeft, labelRight, limit, valueTextWidth, labelRect.fWidth, newWidth);
+            }
+        } else {
+            if (coreFanRateFitLogCount < 30) {
+                ++coreFanRateFitLogCount;
+                Log::InfoFmt("[WorkResultFit] kind=CoreFanRateFit trigger=%s SKIP labelL=%.1f labelR=%.1f limit=%.1f valW=%.1f",
+                             trigger, labelLeft, labelRight, limit, valueTextWidth);
+            }
+        }
+    }
+
+    // ── Result-card vertical name fitting helper ────────────────────────────
+    // Fit one AsciiNameLabel: shrink the font so the text fits the label's rect
+    // width. word wrapping and auto-size are off; overflow mode 0 (Overflow).
+    // Takes the label transform; the TMP_Text component is resolved here.
+    static void FitOneResultCardAsciiName(void* labelTransform) {
+        if (!labelTransform) return;
+
+        static int asciiNameFitLogCount = 0;
+
+        static auto an_get_parent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_parent");
+        static auto an_Find = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "Find", {"System.String"});
+        static auto an_get_childCount = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_childCount");
+        static auto an_GetChild = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "GetChild", {"System.Int32"});
+        static auto an_getComponent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "GameObject", "GetComponent", {"System.Type"});
+        static auto an_get_gameObject = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_gameObject");
+        static auto an_get_rect = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_rect");
+        static auto an_get_text = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_text");
+        static auto an_get_fontSize = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSize");
+        static auto an_set_fontSize = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSize", {"System.Single"});
+        static auto an_set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+        static auto an_set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
+        static auto an_set_overflowMode = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_overflowMode", {"TMPro.TextOverflowModes"});
+        static auto an_getPreferredValues = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "GetPreferredValues", {"System.String"});
+        static auto an_get_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableAutoSizing");
+        static UnityResolve::Class* an_tmpTextClass = Il2cppUtils::GetClass("Unity.TextMeshPro.dll", "TMPro", "TMP_Text");
+
+        // Component pointer -> last text we fitted (skip when unchanged).
+        static std::unordered_map<void*, std::string> an_lastText{};
+        // Component pointer -> design font size (first fontSize ever read, before we change it).
+        static std::unordered_map<void*, float> an_designSize{};
+        // Component pointer -> font size we last set (re-fit when the game resets it).
+        static std::unordered_map<void*, float> an_setSize{};
+
+        static auto an_get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
+
+        if (!an_get_parent || !an_Find || !an_get_childCount || !an_GetChild ||
+            !an_getComponent || !an_get_gameObject || !an_get_rect ||
+            !an_get_text || !an_get_fontSize || !an_set_fontSize ||
+            !an_set_enableWordWrapping || !an_set_enableAutoSizing ||
+            !an_set_overflowMode || !an_getPreferredValues || !an_get_transform ||
+            !an_get_enableAutoSizing || !an_tmpTextClass) return;
+
+        // Get the TMP_Text component.
+        void* labelGo = an_get_gameObject->Invoke<void*>(labelTransform);
+        if (!labelGo) return;
+        void* labelComp = an_getComponent->Invoke<void*>(labelGo, an_tmpTextClass->GetType());
+        if (!labelComp || !IsNativeObjectAlive(labelComp)) return;
+
+        // 3. Read the current text; skip if unchanged.
+        auto* str = an_get_text->Invoke<Il2cppString*>(labelComp);
+        if (!str) return;
+        const std::string text = str->ToString();
+        if (text.empty()) return;
+
+        auto itLast = an_lastText.find(labelComp);
+        const float curFs = an_get_fontSize->Invoke<float>(labelComp);
+        const bool autoSize = an_get_enableAutoSizing ? an_get_enableAutoSizing->Invoke<bool>(labelComp) : false;
+        if (itLast != an_lastText.end() && itLast->second == text) {
+            auto itSet = an_setSize.find(labelComp);
+            const float wantFs = itSet != an_setSize.end() ? itSet->second : 0.0f;
+            // Skip only if the text is unchanged AND our size survived AND auto-size is still off.
+            if (!autoSize && std::fabs(curFs - wantFs) <= 0.05f) return;
+        }
+        an_lastText[labelComp] = text;
+
+        // 4. Design size: first fontSize ever read for this component.
+        auto itDesign = an_designSize.find(labelComp);
+        float design = 0.0f;
+        if (itDesign == an_designSize.end()) {
+            const float raw = an_get_fontSize->Invoke<float>(labelComp);
+            if (raw <= 0.0f) return;
+            an_designSize[labelComp] = raw;
+            design = raw;
+        } else {
+            design = itDesign->second;
+        }
+        if (design <= 0.0f) return;
+
+        // 5. Word wrap off, auto-size off, overflow = 0 (clip).
+        an_set_enableWordWrapping->Invoke<void>(labelComp, false);
+        an_set_enableAutoSizing->Invoke<void>(labelComp, false);
+        an_set_overflowMode->Invoke<void>(labelComp, 0);
+
+        // 6. Reset fontSize to design, then measure preferred width.
+        an_set_fontSize->Invoke<void>(labelComp, design);
+
+        const auto pref = an_getPreferredValues->Invoke<UnityResolve::UnityType::Vector2>(labelComp, str);
+        const auto labelRect = an_get_rect->Invoke<UnityResolve::UnityType::Rect>(labelTransform);
+        // Subtract extra room because the Owned badge covers the end of the label.
+        const float avail = labelRect.fWidth - 70.0f;
+
+        if (avail <= 0.0f) return;
+
+        float fs = design;
+        if (pref.x > avail) {
+            fs = design * avail / pref.x;
+            const float floor_fs = design * 0.4f;
+            if (fs < floor_fs) fs = floor_fs;
+        }
+        an_set_fontSize->Invoke<void>(labelComp, fs);
+        an_setSize[labelComp] = fs;
+
+        if (asciiNameFitLogCount < 30) {
+            ++asciiNameFitLogCount;
+            Log::InfoFmt("[WorkResultFit] kind=AsciiName text=%s design=%.1f pref=%.1f avail=%.1f fs=%.1f",
+                         text.c_str(), design, pref.x, avail, fs);
+        }
+    }
+
+    // ── Work idol selection page: make English labels fit ──────────────────
+    // Handles the selection-page labels (paths under "/ActivityCharacterSelectCommonUI/";
+    // component paths are truncated to 12 levels, so we do not require anything
+    // further up the path):
+    //   a) CoreFanRateValue: narrow the sibling CoreFanRate label like the
+    //      result screen, then fit every card's vertical name.
+    //   b) LevelValue / SelectedLabel: fit every card's vertical name.
+    //   c) CardAmountLabel: word wrap off + TMP auto-size on (max = design,
+    //      min = 0.4 x design).
+    //   d) DisabledRoot/OrangeLabel/Label: font shrinking like FitRewardQualityLabel
+    //      (floor 0.5 x design), available width 0.85 x ActivityCharacterCell(Clone)
+    //      rect width.
+    static void FitWorkSelectLabels(void* textComponent, const std::string& text) {
+        if (!textComponent || text.empty()) return;
+        auto klass = Il2cppUtils::get_class_from_instance(textComponent);
+        if (!klass || !klass->name ||
+            (strcmp(klass->name, "SolisText") != 0 && strcmp(klass->name, "TextMeshProUGUI") != 0)) return;
+
+        const std::string path = GetUnityComponentPath(textComponent);
+        if (path.find("/ActivityCharacterSelectCommonUI/") == std::string::npos) return;
+
+        enum Kind { kNone = 0, kFanRateValue, kLevelValue, kSelectedLabel, kCardAmount, kOrangeLabel };
+        Kind kind = kNone;
+        if (path.find("/SelectedRoot/Fan/CoreFanRateValue [component=CoreFanRateValue]") != std::string::npos) {
+            kind = kFanRateValue;
+        } else if (path.find("/SelectedRoot/LevelValue [component=LevelValue]") != std::string::npos) {
+            kind = kLevelValue;
+        } else if (path.find("/SelectedRoot/SelectedLabel [component=SelectedLabel]") != std::string::npos) {
+            kind = kSelectedLabel;
+        } else if (path.find("/SelectedRoot/Card/CardAmountLabel [component=CardAmountLabel]") != std::string::npos) {
+            kind = kCardAmount;
+        } else if (path.find("/ActivityCharacterCell(Clone)/DisabledRoot/OrangeLabel/Label [component=Label]") != std::string::npos) {
+            kind = kOrangeLabel;
+        }
+        if (kind == kNone) return;
+
+        static auto ws_get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
+        static auto ws_get_parent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_parent");
+        static auto ws_get_rect = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_rect");
+        static auto ws_get_childCount = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_childCount");
+        static auto ws_GetChild = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "GetChild", {"System.Int32"});
+        static auto ws_get_text = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_text");
+        static auto ws_get_fontSize = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSize");
+        static auto ws_set_fontSize = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSize", {"System.Single"});
+        static auto ws_set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+        static auto ws_set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
+        static auto ws_get_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableAutoSizing");
+        static auto ws_get_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSizeMax");
+        static auto ws_set_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMax", {"System.Single"});
+        static auto ws_set_fontSizeMin = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMin", {"System.Single"});
+        static auto ws_getPreferredValues = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "GetPreferredValues", {"System.String"});
+        static auto ws_Find = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "Find", {"System.String"});
+        if (!ws_get_transform || !ws_get_parent || !ws_get_rect ||
+            !ws_get_childCount || !ws_GetChild || !ws_get_text ||
+            !ws_get_fontSize || !ws_set_fontSize || !ws_set_enableWordWrapping ||
+            !ws_set_enableAutoSizing || !ws_get_enableAutoSizing ||
+            !ws_get_fontSizeMax || !ws_set_fontSizeMax || !ws_set_fontSizeMin ||
+            !ws_getPreferredValues || !ws_Find) return;
+
+        static thread_local bool busy = false;
+        if (busy) return;
+        busy = true;
+
+        // Fit every card's vertical name: walk up to ActivityCharacterSelectCommonUI
+        // (max 20 levels), find Fullscreen/ActivityCharacterSelectCommonUpper/
+        // SelectedCharacterList, and fit each child's Button/SelectedRoot/AsciiNameLabel.
+        auto fitAllAsciiNames = [&](void* labelTr) {
+            void* curTr = labelTr;
+            void* screenTr = nullptr;
+            for (int up = 0; up < 20 && curTr; ++up) {
+                if (GetUnityObjectName(curTr) == "ActivityCharacterSelectCommonUI") { screenTr = curTr; break; }
+                curTr = ws_get_parent->Invoke<void*>(curTr);
+            }
+            if (!screenTr) return;
+
+            void* listTr = ws_Find->Invoke<void*>(screenTr,
+                Il2cppString::New("Fullscreen/ActivityCharacterSelectCommonUpper/SelectedCharacterList"));
+            if (!listTr) return;
+
+            const int childCount = ws_get_childCount->Invoke<int>(listTr);
+            for (int i = 0; i < childCount; ++i) {
+                void* cardTr = ws_GetChild->Invoke<void*>(listTr, i);
+                if (!cardTr) continue;
+                void* nameTr = ws_Find->Invoke<void*>(cardTr,
+                    Il2cppString::New("Button/SelectedRoot/AsciiNameLabel"));
+                if (!nameTr) continue;
+                FitOneResultCardAsciiName(nameTr);
+            }
+        };
+
+        if (kind == kFanRateValue || kind == kLevelValue || kind == kSelectedLabel) {
+            void* tr = ws_get_transform->Invoke<void*>(textComponent);
+            if (!tr) { busy = false; return; }
+            void* parentTr = ws_get_parent->Invoke<void*>(tr);
+            if (!parentTr) { busy = false; return; }
+
+            if (kind == kFanRateValue) {
+                // Find the sibling named CoreFanRate and narrow it like the result screen.
+                const int childCount = ws_get_childCount->Invoke<int>(parentTr);
+                void* fanRateTr = nullptr;
+                for (int i = 0; i < childCount; ++i) {
+                    void* childTr = ws_GetChild->Invoke<void*>(parentTr, i);
+                    if (!childTr) continue;
+                    if (GetUnityObjectName(childTr) == "CoreFanRate") { fanRateTr = childTr; break; }
+                }
+                if (fanRateTr) {
+                    NarrowCoreFanRateLabel(textComponent, fanRateTr, "select");
+
+                    // Turn word wrapping off + TMP auto-size on for the sibling CoreFanRate.
+                    static auto ws_get_gameObject = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_gameObject");
+                    static auto ws_getComponent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "GameObject", "GetComponent", {"System.Type"});
+                    static auto ws_get_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSizeMax");
+                    static auto ws_set_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMax", {"System.Single"});
+                    static auto ws_set_fontSizeMin = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMin", {"System.Single"});
+                    static auto ws_get_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableAutoSizing");
+                    static auto ws_set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
+                    static auto ws_set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+                    static UnityResolve::Class* ws_tmpTextClass = Il2cppUtils::GetClass("Unity.TextMeshPro.dll", "TMPro", "TMP_Text");
+
+                    static float coreFanRateDesign = 0.0f;
+                    static int coreFanRateLogCount = 0;
+
+                    if (ws_get_gameObject && ws_getComponent && ws_tmpTextClass) {
+                        void* fanRateGo = ws_get_gameObject->Invoke<void*>(fanRateTr);
+                        if (fanRateGo) {
+                            void* fanRateComp = ws_getComponent->Invoke<void*>(fanRateGo, ws_tmpTextClass->GetType());
+                            if (fanRateComp && IsNativeObjectAlive(fanRateComp)) {
+                                if (ws_get_enableAutoSizing && ws_get_fontSizeMax && ws_set_fontSizeMax && ws_set_fontSizeMin && ws_set_enableAutoSizing && ws_set_enableWordWrapping) {
+                                    if (coreFanRateDesign <= 0.0f) {
+                                        const bool autoSizingOn = ws_get_enableAutoSizing->Invoke<bool>(fanRateComp);
+                                        if (autoSizingOn) {
+                                            coreFanRateDesign = ws_get_fontSizeMax->Invoke<float>(fanRateComp);
+                                        } else {
+                                            coreFanRateDesign = ws_get_fontSize->Invoke<float>(fanRateComp);
+                                        }
+                                    }
+                                    if (coreFanRateDesign > 0.0f) {
+                                        ws_set_enableWordWrapping->Invoke<void>(fanRateComp, false);
+                                        ws_set_fontSizeMax->Invoke<void>(fanRateComp, coreFanRateDesign);
+                                        ws_set_fontSizeMin->Invoke<void>(fanRateComp, coreFanRateDesign * 0.5f);
+                                        ws_set_enableAutoSizing->Invoke<void>(fanRateComp, true);
+
+                                        if (coreFanRateLogCount < 10) {
+                                            ++coreFanRateLogCount;
+                                            UnityResolve::UnityType::Rect fanRateRect{};
+                                            if (ws_get_rect) fanRateRect = ws_get_rect->Invoke<UnityResolve::UnityType::Rect>(fanRateTr);
+                                            Log::InfoFmt("[WorkSelectFit] kind=CoreFanRate boxW=%.1f design=%.1f",
+                                                         fanRateRect.fWidth, coreFanRateDesign);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            fitAllAsciiNames(tr);
+            busy = false;
+            return;
+        }
+
+        if (kind == kCardAmount) {
+            // Word wrap off + TMP auto-size on: max = design size, min = 0.4 x design.
+            // Design size: fontSizeMax if auto-size is already on, else fontSize,
+            // read once and cached for this label kind.
+            static float cardAmountDesign = 0.0f;
+            if (cardAmountDesign <= 0.0f) {
+                const bool autoSizingOn = ws_get_enableAutoSizing->Invoke<bool>(textComponent);
+                float raw;
+                if (autoSizingOn && ws_get_fontSizeMax) {
+                    raw = ws_get_fontSizeMax->Invoke<float>(textComponent);
+                } else {
+                    raw = ws_get_fontSize->Invoke<float>(textComponent);
+                }
+                if (raw <= 0.0f) { busy = false; return; }
+                cardAmountDesign = raw;
+            }
+
+            ws_set_enableWordWrapping->Invoke<void>(textComponent, false);
+            ws_set_fontSizeMax->Invoke<void>(textComponent, cardAmountDesign);
+            ws_set_fontSizeMin->Invoke<void>(textComponent, cardAmountDesign * 0.4f);
+            ws_set_enableAutoSizing->Invoke<void>(textComponent, true);
+
+            static int wsCardAmountLogCount = 0;
+            if (wsCardAmountLogCount < 10) {
+                ++wsCardAmountLogCount;
+                void* tr = ws_get_transform->Invoke<void*>(textComponent);
+                UnityResolve::UnityType::Rect labelRect{};
+                UnityResolve::UnityType::Rect parentRect{};
+                if (tr) {
+                    labelRect = ws_get_rect->Invoke<UnityResolve::UnityType::Rect>(tr);
+                    void* parentTr = ws_get_parent->Invoke<void*>(tr);
+                    if (parentTr) parentRect = ws_get_rect->Invoke<UnityResolve::UnityType::Rect>(parentTr);
+                }
+                Log::InfoFmt("[WorkSelectFit] kind=CardAmountLabel labelW=%.1f labelH=%.1f parentW=%.1f parentH=%.1f design=%.1f",
+                             labelRect.fWidth, labelRect.fHeight, parentRect.fWidth, parentRect.fHeight, cardAmountDesign);
+            }
+
+            busy = false;
+            return;
+        }
+
+        // kOrangeLabel: shrink like FitRewardQualityLabel; available width is
+        // 0.85 x ActivityCharacterCell(Clone) rect width (at most 6 levels up).
+        void* tr = ws_get_transform->Invoke<void*>(textComponent);
+        if (!tr) { busy = false; return; }
+        void* parentTr = ws_get_parent->Invoke<void*>(tr);
+        if (!parentTr) { busy = false; return; }
+
+        void* cellTr = nullptr;
+        void* curTr = parentTr;
+        for (int up = 0; up < 6 && curTr; ++up) {
+            if (GetUnityObjectName(curTr) == "ActivityCharacterCell(Clone)") { cellTr = curTr; break; }
+            curTr = ws_get_parent->Invoke<void*>(curTr);
+        }
+        if (!cellTr) { busy = false; return; }
+        const auto cellRect = ws_get_rect->Invoke<UnityResolve::UnityType::Rect>(cellTr);
+        if (cellRect.fWidth <= 1.0f) { busy = false; return; }
+        const float avail = cellRect.fWidth * 0.85f;
+
+        // Design size: first positive font size ever read for this label kind.
+        static float orangeLabelDesign = 0.0f;
+        if (orangeLabelDesign <= 0.0f) {
+            const float raw = ws_get_fontSize->Invoke<float>(textComponent);
+            if (raw <= 0.0f) { busy = false; return; }
+            orangeLabelDesign = raw;
+        }
+
+        ws_set_enableAutoSizing->Invoke<void>(textComponent, false);
+        ws_set_enableWordWrapping->Invoke<void>(textComponent, false);
+        ws_set_fontSize->Invoke<void>(textComponent, orangeLabelDesign);
+
+        const auto pref = ws_getPreferredValues->Invoke<UnityResolve::UnityType::Vector2>(textComponent, Il2cppString::New(text));
+
+        float fs = orangeLabelDesign;
+        if (pref.x > avail && pref.x > 0.0f) {
+            fs = orangeLabelDesign * avail / pref.x;
+            const float floor_fs = orangeLabelDesign * 0.5f;
+            if (fs < floor_fs) fs = floor_fs;
+        }
+        ws_set_fontSize->Invoke<void>(textComponent, fs);
+
+        static int wsOrangeLabelLogCount = 0;
+        if (wsOrangeLabelLogCount < 10) {
+            ++wsOrangeLabelLogCount;
+            Log::InfoFmt("[WorkSelectFit] kind=OrangeLabel text=%s design=%.1f pref=%.1f avail=%.1f fs=%.1f",
+                         text.c_str(), orangeLabelDesign, pref.x, avail, fs);
+        }
+
+        busy = false;
+    }
+
     void ProbeTextComponent(void* textComponent, const std::string& text) {
         ProbeScreenRoot(textComponent);
         TryApplyLiveHudGeometry(textComponent, text);
@@ -3104,6 +3583,7 @@ namespace HoshimiLocal::HookMain {
         FitDeckPhotoEditAbilityName(textComponent, text);
         FitFilterSheetLabel(textComponent);
         FitWorkCardName(textComponent);
+        FitWorkSelectLabels(textComponent, text);
         if (!Config::debugMasterDbLog || !textComponent) return;
         static std::unordered_set<std::string> probed;
         const std::string path = GetUnityComponentPath(textComponent);
