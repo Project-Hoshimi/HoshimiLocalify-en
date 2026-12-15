@@ -3318,6 +3318,479 @@ namespace HoshimiLocal::HookMain {
         }
     }
 
+    // After the EXP-gauge value text has been updated, the game has (re)written the
+    // vertical idol names under each result card via a path we do not hook.
+    // Walk from the gauge component up to ScreenRoot, then for every card find the
+    // AsciiNameLabel TMP_Text and shrink the font so the text fits the label's
+    // rect width. word wrapping and auto-size are off; overflow mode 0 (Overflow).
+    static void FitResultCardAsciiNames(void* gaugeComponent) {
+        if (!gaugeComponent) return;
+
+        static auto an_get_parent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_parent");
+        static auto an_Find = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "Find", {"System.String"});
+        static auto an_get_childCount = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_childCount");
+        static auto an_GetChild = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "GetChild", {"System.Int32"});
+        static auto an_get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
+
+        if (!an_get_parent || !an_Find || !an_get_childCount || !an_GetChild ||
+            !an_get_transform) return;
+
+        // 1. Walk up from the gauge component to ScreenRoot (max 20).
+        void* curTr = an_get_transform->Invoke<void*>(gaugeComponent);
+        void* screenRoot = nullptr;
+        for (int up = 0; up < 20 && curTr; ++up) {
+            if (GetUnityObjectName(curTr) == "ScreenRoot") { screenRoot = curTr; break; }
+            curTr = an_get_parent->Invoke<void*>(curTr);
+        }
+        if (!screenRoot) return;
+
+        // 2. Find CharactersContainer under ScreenRoot.
+        void* containerTr = an_Find->Invoke<void*>(screenRoot, Il2cppString::New("Container/CharactersContainer"));
+        if (!containerTr) return;
+
+        const int childCount = an_get_childCount->Invoke<int>(containerTr);
+        if (childCount <= 0) return;
+
+        for (int i = 0; i < childCount; ++i) {
+            void* cardTr = an_GetChild->Invoke<void*>(containerTr, i);
+            if (!cardTr) continue;
+
+            // Find the AsciiNameLabel under this card.
+            void* labelTr = an_Find->Invoke<void*>(cardTr, Il2cppString::New("ActivityLargeCharacterThumbnail/Button/SelectedRoot/AsciiNameLabel"));
+            if (!labelTr) continue;
+
+            FitOneResultCardAsciiName(labelTr);
+        }
+    }
+
+    void FitWorkResultLabels(void* textComponent) {
+        if (!textComponent) return;
+        auto klass = Il2cppUtils::get_class_from_instance(textComponent);
+        if (!klass || !klass->name ||
+            (strcmp(klass->name, "SolisText") != 0 && strcmp(klass->name, "TextMeshProUGUI") != 0)) return;
+
+        const std::string path = GetUnityComponentPath(textComponent);
+        if (path.find("ActivityWindow(Clone)/") == std::string::npos || path.find("ResultScreen(Clone)/") == std::string::npos) return;
+
+        enum LabelKind { kNone = 0, kNameLabel, kCardAmountLabel, kCoreFanRate, kGaugeValue,
+                         kSatisfactionTitle, kManagerExpGain, kCoreFanRateValue };
+        LabelKind kind = kNone;
+        float minFactor = 0.0f;
+
+        if (path.find("/SelectedRoot/NameLabel [component=NameLabel]") != std::string::npos) {
+            kind = kNameLabel; minFactor = 0.4f;
+        } else if (path.find("/SelectedRoot/Card/CardAmountLabel [component=CardAmountLabel]") != std::string::npos) {
+            kind = kCardAmountLabel; minFactor = 0.4f;
+        } else if (path.find("/SelectedRoot/Fan/CoreFanRate [component=CoreFanRate]") != std::string::npos) {
+            kind = kCoreFanRate; minFactor = 0.5f;
+        } else if (path.find("ActivityResultManagerExp/ManagerExpGauge/Gauge/GaugeValue [component=GaugeValue]") != std::string::npos) {
+            kind = kGaugeValue; minFactor = 0.5f;
+        } else if (path.find("ActivityResultActivityPoint/Title [component=Title]") != std::string::npos) {
+            kind = kSatisfactionTitle; minFactor = 0.5f;
+        } else if (path.find("ActivityResultManagerExp/ManagerPointUp [component=ManagerPointUp]") != std::string::npos) {
+            kind = kManagerExpGain; minFactor = 0.0f;
+        } else if (path.find("/SelectedRoot/Fan/CoreFanRateValue [component=CoreFanRateValue]") != std::string::npos) {
+            kind = kCoreFanRateValue; minFactor = 0.0f;
+        }
+        if (kind == kNone) return;
+
+        if (kind == kGaugeValue) FitResultCardAsciiNames(textComponent); // fit vertical names on gauge update
+
+        // Kinds 1–4 skip when auto-sizing is on; kinds 5 and above proceed.
+        if (kind <= kGaugeValue) {
+            static auto get_enableAutoSizing_early = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableAutoSizing");
+            if (get_enableAutoSizing_early && get_enableAutoSizing_early->Invoke<bool>(textComponent)) {
+                return;
+            }
+        }
+
+        static auto set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+        static auto set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
+        static auto set_fontSizeMin = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMin", {"System.Single"});
+        static auto set_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMax", {"System.Single"});
+        static auto get_fontSize = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSize");
+        if (!set_enableAutoSizing || !set_fontSizeMin || !set_fontSizeMax || !get_fontSize) return;
+
+        static auto get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
+        static auto get_parent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_parent");
+        static auto get_pivot = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_pivot");
+        static auto set_anchoredPosition = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_anchoredPosition", {"UnityEngine.Vector2"});
+        static auto set_sizeDelta = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_sizeDelta", {"UnityEngine.Vector2"});
+        static auto get_rect = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_rect");
+        static auto get_localPosition = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_localPosition");
+        if (!get_transform || !get_parent || !get_rect) return;
+
+        static thread_local bool busy = false;
+        if (busy) return;
+        busy = true;
+
+        static float cachedDesign[7] = {};
+        float& designRef = cachedDesign[kind - 1];
+        if (kind == kManagerExpGain) {
+            // Kind 6 does not auto-size; just shift right so rect's right edge is 16 inside parent's right edge.
+            void* tr = get_transform->Invoke<void*>(textComponent);
+            if (!tr) { busy = false; return; }
+            void* parentTr = get_parent->Invoke<void*>(tr);
+            if (!parentTr) { busy = false; return; }
+
+            const auto localPos = get_localPosition ? get_localPosition->Invoke<UnityResolve::UnityType::Vector3>(tr) : UnityResolve::UnityType::Vector3{};
+            if (!get_localPosition) { busy = false; return; }
+            const auto labelRect = get_rect->Invoke<UnityResolve::UnityType::Rect>(tr);
+            const auto parentRect = get_rect->Invoke<UnityResolve::UnityType::Rect>(parentTr);
+            if (parentRect.fWidth <= 1.0f) { busy = false; return; }
+
+            // Right edge of label in parent space = localPos.x + (labelRect.fX + labelRect.fWidth)
+            const float labelRight = localPos.x + labelRect.fX + labelRect.fWidth;
+            const float parentRight = parentRect.fX + parentRect.fWidth;
+            const float targetRight = parentRight - 16.0f;
+            const float dx = targetRight - labelRight;
+
+            if (std::fabs(dx) > 1.0f && set_anchoredPosition) {
+                ImageDebugVector2 ap{};
+                if (ReadRectTransformVec2(textComponent, false, &ap)) {
+                    const float oldApX = ap.x;
+                    ap.x += dx;
+                    set_anchoredPosition->Invoke<void>(tr, UnityResolve::UnityType::Vector2(ap.x, ap.y));
+
+                    static int expGainLogCount = 0;
+                    if (expGainLogCount < 10) {
+                        ++expGainLogCount;
+                        Log::InfoFmt("[WorkResultFit] kind=ManagerExpGain apX=%.1f->%.1f parentW=%.1f path=%s",
+                                     oldApX, ap.x, parentRect.fWidth, path.c_str());
+                    }
+                }
+            }
+
+            // Vertical centering: raise the text so its centre lines up with the
+            // "Manager" heading (Title, a child of the sibling ManagerExpGauge).
+            static auto get_childCount_meg = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_childCount");
+            static auto get_child_meg = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "GetChild", {"System.Int32"});
+            static int expGainVLogCount = 0;
+
+            bool titleFound = false;
+            float titleCenterY = 0.0f;
+            if (get_localPosition && get_childCount_meg && get_child_meg) {
+                const int childCount = get_childCount_meg->Invoke<int>(parentTr);
+                void* gaugeTr = nullptr;
+                for (int i = 0; i < childCount; ++i) {
+                    void* childTr = get_child_meg->Invoke<void*>(parentTr, i);
+                    if (!childTr) continue;
+                    if (GetUnityObjectName(childTr) == "ManagerExpGauge") { gaugeTr = childTr; break; }
+                }
+                if (gaugeTr) {
+                    const int gaugeChildCount = get_childCount_meg->Invoke<int>(gaugeTr);
+                    void* titleTr = nullptr;
+                    for (int i = 0; i < gaugeChildCount; ++i) {
+                        void* childTr = get_child_meg->Invoke<void*>(gaugeTr, i);
+                        if (!childTr) continue;
+                        if (GetUnityObjectName(childTr) == "Title") { titleTr = childTr; break; }
+                    }
+                    if (titleTr) {
+                        const auto gaugePos = get_localPosition->Invoke<UnityResolve::UnityType::Vector3>(gaugeTr);
+                        const auto titlePos = get_localPosition->Invoke<UnityResolve::UnityType::Vector3>(titleTr);
+                        const auto titleRect = get_rect->Invoke<UnityResolve::UnityType::Rect>(titleTr);
+                        titleCenterY = gaugePos.y + titlePos.y + titleRect.fY + titleRect.fHeight / 2.0f;
+                        titleFound = true;
+                    }
+                }
+            }
+
+            if (titleFound) {
+                const float currentY = localPos.y + labelRect.fY + labelRect.fHeight / 2.0f;
+                const float dy = titleCenterY - currentY;
+                if (std::fabs(dy) > 1.0f && set_anchoredPosition) {
+                    ImageDebugVector2 ap{};
+                    if (ReadRectTransformVec2(textComponent, false, &ap)) {
+                        ap.y += dy;
+                        set_anchoredPosition->Invoke<void>(tr, UnityResolve::UnityType::Vector2(ap.x, ap.y));
+                        if (expGainVLogCount < 10) {
+                            ++expGainVLogCount;
+                            Log::InfoFmt("[WorkResultFit] kind=ManagerExpGain vCenter dy=%.1f targetY=%.1f currentY=%.1f path=%s",
+                                         dy, titleCenterY, currentY, path.c_str());
+                        }
+                    }
+                }
+            }
+
+            // Set text to vertical middle alignment (0x200)
+            static auto get_alignment_meg = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_alignment");
+            static auto set_alignment_meg = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_alignment", {"TMPro.TextAlignmentOptions"});
+            if (get_alignment_meg && set_alignment_meg) {
+                const int oldAlignment = get_alignment_meg->Invoke<int>(textComponent);
+                const int newAlignment = (oldAlignment & 0xFF) | 0x200;
+                if (oldAlignment != newAlignment) {
+                    if (expGainVLogCount < 10) {
+                        ++expGainVLogCount;
+                        Log::InfoFmt("[WorkResultFit] kind=ManagerExpGain alignment old=0x%X new=0x%X path=%s",
+                                     oldAlignment, newAlignment, path.c_str());
+                    }
+                    set_alignment_meg->Invoke<void>(textComponent, newAlignment);
+                }
+            }
+
+            busy = false;
+            return;
+        }
+
+        if (kind == kCoreFanRateValue) {
+            static auto get_childCount = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_childCount");
+            static auto get_child = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "GetChild", {"System.Int32"});
+            if (!get_childCount || !get_child) { busy = false; return; }
+
+            void* tr = get_transform->Invoke<void*>(textComponent);
+            if (!tr) { busy = false; return; }
+            void* parentTr = get_parent->Invoke<void*>(tr);
+            if (!parentTr) { busy = false; return; }
+
+            const int childCount = get_childCount->Invoke<int>(parentTr);
+            void* labelTr = nullptr;
+            for (int i = 0; i < childCount; ++i) {
+                void* childTr = get_child->Invoke<void*>(parentTr, i);
+                if (!childTr) continue;
+                if (GetUnityObjectName(childTr) == "CoreFanRate") { labelTr = childTr; break; }
+            }
+            if (!labelTr) { busy = false; return; }
+
+            NarrowCoreFanRateLabel(textComponent, labelTr, "value");
+            busy = false;
+            return;
+        }
+
+        if (designRef <= 0.0f) {
+            float raw;
+            if (kind == kSatisfactionTitle) {
+                // When auto-sizing is on, fontSize may already be shrunk; use fontSizeMax instead.
+                static auto get_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableAutoSizing");
+                static auto get_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSizeMax");
+                bool autoSizingOn = get_enableAutoSizing && get_enableAutoSizing->Invoke<bool>(textComponent);
+                if (autoSizingOn && get_fontSizeMax) {
+                    raw = get_fontSizeMax->Invoke<float>(textComponent);
+                } else {
+                    raw = get_fontSize->Invoke<float>(textComponent);
+                }
+            } else {
+                raw = get_fontSize->Invoke<float>(textComponent);
+            }
+            if (raw > 0.0f) designRef = raw;
+        }
+        if (designRef <= 0.0f) { busy = false; return; }
+
+        if (kind == kSatisfactionTitle) {
+            // Kind 5: grow the title up to the score value's left edge (minus 16 units);
+            // fall back to the 40%-of-parent cap when Point is missing or the width is tiny.
+            void* tr = get_transform->Invoke<void*>(textComponent);
+            if (!tr) { busy = false; return; }
+            void* parentTr = get_parent->Invoke<void*>(tr);
+            if (!parentTr) { busy = false; return; }
+
+            const auto parentRect = get_rect->Invoke<UnityResolve::UnityType::Rect>(parentTr);
+            if (parentRect.fWidth <= 1.0f) { busy = false; return; }
+
+            const auto labelRect = get_rect->Invoke<UnityResolve::UnityType::Rect>(tr);
+
+            static auto get_childCount_sat = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_childCount");
+            static auto get_child_sat = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "GetChild", {"System.Int32"});
+            static int satisfactionTitleLogCount = 0;
+
+            float pointLeft = -1.0f;
+            float desiredWidth = -1.0f;
+            bool pointFound = false;
+            float pointCenterY = -1.0f;
+            bool pointCenterFound = false;
+            const float titleCenterY = labelRect.fY + labelRect.fHeight / 2.0f + (get_localPosition ? get_localPosition->Invoke<UnityResolve::UnityType::Vector3>(tr).y : 0.0f);
+            const float titleLeft = labelRect.fX + (get_localPosition ? get_localPosition->Invoke<UnityResolve::UnityType::Vector3>(tr).x : 0.0f);
+
+            if (get_localPosition && get_childCount_sat && get_child_sat) {
+                const int childCount = get_childCount_sat->Invoke<int>(parentTr);
+                for (int i = 0; i < childCount; ++i) {
+                    void* childTr = get_child_sat->Invoke<void*>(parentTr, i);
+                    if (!childTr) continue;
+                    if (GetUnityObjectName(childTr) == "Point") {
+                        const auto pointPos = get_localPosition->Invoke<UnityResolve::UnityType::Vector3>(childTr);
+                        const auto pointRect = get_rect->Invoke<UnityResolve::UnityType::Rect>(childTr);
+                        pointLeft = pointPos.x + pointRect.fX;
+                        pointCenterY = pointPos.y + pointRect.fY + pointRect.fHeight / 2.0f;
+                        pointCenterFound = true;
+                        desiredWidth = pointLeft - 16.0f - titleLeft;
+                        pointFound = desiredWidth > 40.0f;
+                        break;
+                    }
+                }
+            }
+
+            if (pointFound && std::fabs(desiredWidth - labelRect.fWidth) > 1.0f) {
+                const float delta = desiredWidth - labelRect.fWidth;
+                const auto pivot = get_pivot ? get_pivot->Invoke<UnityResolve::UnityType::Vector2>(tr) : UnityResolve::UnityType::Vector2{0.5f, 0.5f};
+
+                ImageDebugVector2 sz{};
+                if (ReadRectTransformVec2(textComponent, true, &sz)) {
+                    sz.x += delta;
+                    if (set_sizeDelta) set_sizeDelta->Invoke<void>(tr, UnityResolve::UnityType::Vector2(sz.x, sz.y));
+                }
+                ImageDebugVector2 ap{};
+                if (ReadRectTransformVec2(textComponent, false, &ap)) {
+                    ap.x += delta * pivot.x;
+                    if (set_anchoredPosition) set_anchoredPosition->Invoke<void>(tr, UnityResolve::UnityType::Vector2(ap.x, ap.y));
+                }
+                if (satisfactionTitleLogCount < 20) {
+                    ++satisfactionTitleLogCount;
+                    Log::InfoFmt("[WorkResultFit] kind=SatisfactionTitle w=%.1f->%.1f pointLeft=%.1f titleLeft=%.1f path=%s",
+                                 labelRect.fWidth, labelRect.fWidth + delta, pointLeft, titleLeft, path.c_str());
+                }
+            } else if (!pointFound) {
+                // Fallback: cap rect width to 40% of parent's rect width (only when Point is not usable).
+                const float maxAllowed = parentRect.fWidth * 0.4f;
+                if (labelRect.fWidth > maxAllowed + 1.0f) {
+                    const float excess = labelRect.fWidth - maxAllowed;
+                    const auto pivot = get_pivot ? get_pivot->Invoke<UnityResolve::UnityType::Vector2>(tr) : UnityResolve::UnityType::Vector2{0.5f, 0.5f};
+
+                    ImageDebugVector2 sz{};
+                    if (ReadRectTransformVec2(textComponent, true, &sz)) {
+                        sz.x -= excess;
+                        if (set_sizeDelta) set_sizeDelta->Invoke<void>(tr, UnityResolve::UnityType::Vector2(sz.x, sz.y));
+                    }
+                    ImageDebugVector2 ap{};
+                    if (ReadRectTransformVec2(textComponent, false, &ap)) {
+                        ap.x -= excess * pivot.x;
+                        if (set_anchoredPosition) set_anchoredPosition->Invoke<void>(tr, UnityResolve::UnityType::Vector2(ap.x, ap.y));
+                    }
+                    if (satisfactionTitleLogCount < 20) {
+                        ++satisfactionTitleLogCount;
+                        Log::InfoFmt("[WorkResultFit] kind=SatisfactionTitle w=%.1f->%.1f pointLeft=%.1f titleLeft=%.1f path=%s",
+                                     labelRect.fWidth, labelRect.fWidth - excess, -1.0f, titleLeft, path.c_str());
+                    }
+                }
+            }
+
+            // Vertical centering against Point's vertical center
+            if (pointCenterFound && std::fabs(pointCenterY - titleCenterY) > 1.0f) {
+                const float dy = pointCenterY - titleCenterY;
+                ImageDebugVector2 ap{};
+                if (ReadRectTransformVec2(textComponent, false, &ap)) {
+                    ap.y += dy;
+                    if (set_anchoredPosition) set_anchoredPosition->Invoke<void>(tr, UnityResolve::UnityType::Vector2(ap.x, ap.y));
+                    if (satisfactionTitleLogCount < 20) {
+                        ++satisfactionTitleLogCount;
+                        Log::InfoFmt("[WorkResultFit] kind=SatisfactionTitle vCenter dy=%.1f pointCenterY=%.1f titleCenterY=%.1f path=%s",
+                                     dy, pointCenterY, titleCenterY, path.c_str());
+                    }
+                }
+            }
+
+            // Set text to vertical middle alignment (0x200)
+            static auto get_alignment = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_alignment");
+            static auto set_alignment = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_alignment", {"TMPro.TextAlignmentOptions"});
+            if (get_alignment && set_alignment) {
+                const int oldAlignment = get_alignment->Invoke<int>(textComponent);
+                const int newAlignment = (oldAlignment & 0xFF) | 0x200;
+                if (oldAlignment != newAlignment) {
+                    if (satisfactionTitleLogCount < 20) {
+                        ++satisfactionTitleLogCount;
+                        Log::InfoFmt("[WorkResultFit] kind=SatisfactionTitle alignment old=0x%X new=0x%X path=%s",
+                                     oldAlignment, newAlignment, path.c_str());
+                    }
+                    set_alignment->Invoke<void>(textComponent, newAlignment);
+                }
+            }
+        }
+
+        if (set_enableWordWrapping) set_enableWordWrapping->Invoke<void>(textComponent, false);
+        set_fontSizeMax->Invoke<void>(textComponent, designRef);
+        set_fontSizeMin->Invoke<void>(textComponent, designRef * minFactor);
+        set_enableAutoSizing->Invoke<void>(textComponent, true);
+
+        const char* kindNames[] = {"", "NameLabel", "CardAmountLabel", "CoreFanRate", "GaugeValue",
+                                   "SatisfactionTitle", "ManagerExpGain", "CoreFanRateValue"};
+        Log::InfoFmt("[WorkResultFit] kind=%s design=%.2f path=%s",
+                     kindNames[kind], designRef, path.c_str());
+
+        busy = false;
+    }
+
+    // Shrink the "Quality~145" label on photo recipe reward thumbnails so the
+    // text fits inside its own thumbnail instead of spilling over the neighbour.
+    static void FitRewardQualityLabel(void* textComponent, const std::string& text) {
+        if (!textComponent || text.empty()) return;
+        auto klass = Il2cppUtils::get_class_from_instance(textComponent);
+        if (!klass || !klass->name ||
+            (strcmp(klass->name, "SolisText") != 0 && strcmp(klass->name, "TextMeshProUGUI") != 0)) return;
+
+        const std::string path = GetUnityComponentPath(textComponent);
+        if (path.find("ActivityResultRewards/Rewards/") == std::string::npos ||
+            path.find("/ViewContent/Quality [component=Quality]") == std::string::npos) return;
+
+        static auto rq_get_parent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_parent");
+        static auto rq_get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
+        static auto rq_get_rect = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_rect");
+        static auto rq_get_fontSize = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSize");
+        static auto rq_set_fontSize = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSize", {"System.Single"});
+        static auto rq_set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+        static auto rq_set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
+        static auto rq_getPreferredValues = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "GetPreferredValues", {"System.String"});
+        if (!rq_get_parent || !rq_get_transform || !rq_get_rect ||
+            !rq_get_fontSize || !rq_set_fontSize || !rq_set_enableWordWrapping ||
+            !rq_set_enableAutoSizing || !rq_getPreferredValues) return;
+
+        static thread_local bool busy = false;
+        if (busy) return;
+
+        // Available width: walk up from the label's parent; ignore any rect
+        // before FrontRoot. At FrontRoot accept width > 1 or keep walking up
+        // to ButtonScaleRoot (inclusive). Scale assumed 1.
+        float width = 0.0f;
+        void* curTr = rq_get_parent->Invoke<void*>(rq_get_transform->Invoke<void*>(textComponent));
+        bool passedFrontRoot = false;
+        for (int up = 0; up < 6 && curTr; ++up) {
+            const std::string name = GetUnityObjectName(curTr);
+            const auto rect = rq_get_rect->Invoke<UnityResolve::UnityType::Rect>(curTr);
+            if (name == "FrontRoot") {
+                passedFrontRoot = true;
+                if (rect.fWidth > 1.0f) { width = rect.fWidth; break; }
+            } else if (passedFrontRoot && rect.fWidth > 1.0f) {
+                width = rect.fWidth; break;
+            } else if (name == "ButtonScaleRoot") {
+                return; // no usable width found
+            }
+            curTr = rq_get_parent->Invoke<void*>(curTr);
+        }
+        if (width <= 1.0f) return;
+        const float avail = width * 0.9f;
+
+        busy = true;
+
+        // Design size: first positive font size ever read for this label kind
+        // (thumbnails are pooled, so a reused label may already be shrunk).
+        static float design = 0.0f;
+        if (design <= 0.0f) {
+            const float raw = rq_get_fontSize->Invoke<float>(textComponent);
+            if (raw <= 0.0f) { busy = false; return; }
+            design = raw;
+        }
+
+        rq_set_enableAutoSizing->Invoke<void>(textComponent, false);
+        rq_set_enableWordWrapping->Invoke<void>(textComponent, false);
+        rq_set_fontSize->Invoke<void>(textComponent, design);
+
+        const auto pref = rq_getPreferredValues->Invoke<UnityResolve::UnityType::Vector2>(textComponent, Il2cppString::New(text));
+
+        float fs = design;
+        if (pref.x > avail && pref.x > 0.0f) {
+            fs = design * avail / pref.x;
+            const float floor_fs = design * 0.5f;
+            if (fs < floor_fs) fs = floor_fs;
+        }
+        rq_set_fontSize->Invoke<void>(textComponent, fs);
+
+        static int rqLogCount = 0;
+        if (rqLogCount < 10) {
+            ++rqLogCount;
+            Log::InfoFmt("[WorkResultFit] kind=RewardQuality text=%s design=%.1f pref=%.1f avail=%.1f fs=%.1f path=%s",
+                         text.c_str(), design, pref.x, avail, fs, path.c_str());
+        }
+
+        busy = false;
+    }
+
     // ── Work idol selection page: make English labels fit ──────────────────
     // Handles the selection-page labels (paths under "/ActivityCharacterSelectCommonUI/";
     // component paths are truncated to 12 levels, so we do not require anything
@@ -3583,6 +4056,8 @@ namespace HoshimiLocal::HookMain {
         FitDeckPhotoEditAbilityName(textComponent, text);
         FitFilterSheetLabel(textComponent);
         FitWorkCardName(textComponent);
+        FitWorkResultLabels(textComponent);
+        FitRewardQualityLabel(textComponent, text);
         FitWorkSelectLabels(textComponent, text);
         if (!Config::debugMasterDbLog || !textComponent) return;
         static std::unordered_set<std::string> probed;
