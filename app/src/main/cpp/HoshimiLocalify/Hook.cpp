@@ -4450,9 +4450,19 @@ namespace HoshimiLocal::HookMain {
         auto klass = Il2cppUtils::get_class_from_instance(textComponent);
         if (!klass || !klass->name || strcmp(klass->name, "SolisText") != 0) return;
 
+        // Cheap component-name gate first: skip the full path walk for other labels.
+        // The component name is always "StoryEpisodeTitle" for this screen.
+        if (GetUnityObjectName(textComponent) != "StoryEpisodeTitle") return;
+
         // Classify by the CURRENT path on every call: the label is reused when the
         // player selects another episode, so a stale pointer may show another title.
-        if (GetUnityComponentPath(textComponent).find("HeaderImageContainer/StoryInfo/Layout/EpisodeInfo/StoryEpisodeTitle") == std::string::npos) return;
+        // Use endsWith-style check: the path must END with this exact suffix.
+        const std::string path = GetUnityComponentPath(textComponent);
+        constexpr const char* kEpisodeTitleSuffix = "HeaderImageContainer/StoryInfo/Layout/EpisodeInfo/StoryEpisodeTitle";
+        if (path.size() < strlen(kEpisodeTitleSuffix) || 
+            path.compare(path.size() - strlen(kEpisodeTitleSuffix), strlen(kEpisodeTitleSuffix), kEpisodeTitleSuffix) != 0) {
+            return;
+        }
 
         static thread_local bool busy = false;
         if (busy) return;
@@ -4493,11 +4503,21 @@ namespace HoshimiLocal::HookMain {
         // final string), never text read back via get_text. GetPreferredValues
         // overwrites the displayed text buffer, so the measuring flag keeps the TMP
         // text hooks passing straight through while it runs.
+        // Put the component into its measuring state first (same as FitStoryChapterRow):
+        // word wrap off, auto-sizing off, font size = the recorded design size.
         Il2cppString* measureStr = Il2cppString::New(finalStr);
         if (!measureStr) return;
         float prefWidth = 0.0f;
         {
             ScopedThreadFlag measureGuard(storyEpisodeMeasuring);
+            // Turn off auto-sizing and word wrapping before measuring
+            static auto scr_set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
+            static auto scr_set_enableWordWrapping_forMeasure = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+            if (scr_set_enableAutoSizing) scr_set_enableAutoSizing->Invoke<void>(textComponent, false);
+            if (scr_set_enableWordWrapping_forMeasure) scr_set_enableWordWrapping_forMeasure->Invoke<void>(textComponent, false);
+            // Set font size to design size before measuring
+            scr_set_fontSize->Invoke<void>(textComponent, designSize);
+            
             const auto pref = scr_getPreferredValues->Invoke<UnityResolve::UnityType::Vector2>(textComponent, measureStr);
             prefWidth = pref.x;
         }
@@ -4528,7 +4548,21 @@ namespace HoshimiLocal::HookMain {
     std::string GetStoryEpisodeTitleNewlineFix(void* self, const std::string& finalStr) {
         if (!self || !IsNativeObjectAlive(self) || finalStr.empty()) return finalStr;
         if (finalStr.find('\n') == std::string::npos && finalStr.find('\r') == std::string::npos) return finalStr;
-        if (GetUnityComponentPath(self).find("HeaderImageContainer/StoryInfo/Layout/EpisodeInfo/StoryEpisodeTitle") == std::string::npos) return finalStr;
+        
+        // Check class first (same as FitStoryEpisodeTitle)
+        auto klass = Il2cppUtils::get_class_from_instance(self);
+        if (!klass || !klass->name || strcmp(klass->name, "SolisText") != 0) return finalStr;
+        
+        // Cheap component-name gate first (same as FitStoryEpisodeTitle)
+        if (GetUnityObjectName(self) != "StoryEpisodeTitle") return finalStr;
+        
+        // Use endsWith-style check (same as FitStoryEpisodeTitle)
+        const std::string path = GetUnityComponentPath(self);
+        constexpr const char* kEpisodeTitleSuffix = "HeaderImageContainer/StoryInfo/Layout/EpisodeInfo/StoryEpisodeTitle";
+        if (path.size() < strlen(kEpisodeTitleSuffix) || 
+            path.compare(path.size() - strlen(kEpisodeTitleSuffix), strlen(kEpisodeTitleSuffix), kEpisodeTitleSuffix) != 0) {
+            return finalStr;
+        }
 
         std::string out;
         out.reserve(finalStr.size());
@@ -5826,10 +5860,10 @@ namespace HoshimiLocal::HookMain {
         if (TryMakePhotoDevelopingText(self, origText, &transText)) hasTrans = true;
         TryFitCardNameText(self, origText, &transText, hasTrans);
         std::string finalStr = GetStoryEpisodeTitleNewlineFix(self, GetStoryTitleChapterSpacingFix(self, MakeLocalizedText(origText, transText, hasTrans)));
-        FitStoryEpisodeTitle(self, finalStr);
 
         if (hasTrans || finalStr != origText || HasTextLayoutMarker(finalStr) || isStory || isTalkBubble || isLoveBubble) {
             ApplyTextLayoutMarkers(self, finalStr);
+            FitStoryEpisodeTitle(self, finalStr);
             if (isStory) {
                 EnableStoryDialogText(self, origText, finalStr);
             } else if (isTalkBubble) {
@@ -5891,10 +5925,10 @@ namespace HoshimiLocal::HookMain {
         if (TryMakePhotoDevelopingText(self, origText, &transText)) hasTrans = true;
         TryFitCardNameText(self, origText, &transText, hasTrans);
         std::string finalStr = GetStoryEpisodeTitleNewlineFix(self, GetStoryTitleChapterSpacingFix(self, MakeLocalizedText(origText, transText, hasTrans)));
-        FitStoryEpisodeTitle(self, finalStr);
 
         if (hasTrans || finalStr != origText || HasTextLayoutMarker(finalStr) || isStory || isTalkBubble || isLoveBubble) {
             ApplyTextLayoutMarkers(self, finalStr);
+            FitStoryEpisodeTitle(self, finalStr);
             if (isStory) {
                 EnableStoryDialogText(self, origText, finalStr);
             } else if (isTalkBubble) {
@@ -5955,10 +5989,10 @@ namespace HoshimiLocal::HookMain {
         if (TryMakePhotoDevelopingText(self, origText, &transText)) hasTrans = true;
         TryFitCardNameText(self, origText, &transText, hasTrans);
         std::string finalStr = GetStoryEpisodeTitleNewlineFix(self, GetStoryTitleChapterSpacingFix(self, MakeLocalizedText(origText, transText, hasTrans)));
-        FitStoryEpisodeTitle(self, finalStr);
 
         if (hasTrans || finalStr != origText || HasTextLayoutMarker(finalStr) || isStory || isTalkBubble || isLoveBubble) {
             ApplyTextLayoutMarkers(self, finalStr);
+            FitStoryEpisodeTitle(self, finalStr);
             if (isStory) {
                 EnableStoryDialogText(self, origText, finalStr);
             } else if (isTalkBubble) {
@@ -6019,10 +6053,11 @@ namespace HoshimiLocal::HookMain {
         if (TryMakePhotoDevelopingText(self, origText, &transText)) hasTrans = true;
         TryFitCardNameText(self, origText, &transText, hasTrans);
         std::string finalStr = GetStoryEpisodeTitleNewlineFix(self, GetStoryTitleChapterSpacingFix(self, MakeLocalizedText(origText, transText, hasTrans)));
-        FitStoryEpisodeTitle(self, finalStr);
 
 		if (hasTrans || finalStr != origText || HasTextLayoutMarker(finalStr) || isStory || isTalkBubble || isLoveBubble) {
             ApplyTextLayoutMarkers(self, finalStr);
+            if (GetUnityObjectName(self) == "StoryEpisodeTitle")
+                FitStoryEpisodeTitle(self, finalStr);
             if (isStory) {
                 EnableStoryDialogText(self, origText, finalStr);
             } else if (isTalkBubble) {
@@ -6218,10 +6253,11 @@ namespace HoshimiLocal::HookMain {
                     if (TryMakePhotoDevelopingText(self, origText, &transText)) hasTrans = true;
                     TryFitCardNameText(self, origText, &transText, hasTrans);
                     std::string finalStr = GetStoryEpisodeTitleNewlineFix(self, GetStoryTitleChapterSpacingFix(self, MakeLocalizedText(origText, transText, hasTrans)));
-                    FitStoryEpisodeTitle(self, finalStr);
 
                     if (hasTrans || finalStr != origText || HasTextLayoutMarker(finalStr) || isStory || isTalkBubble || isLoveBubble) {
                         ApplyTextLayoutMarkers(self, finalStr);
+                        if (GetUnityObjectName(self) == "StoryEpisodeTitle")
+                            FitStoryEpisodeTitle(self, finalStr);
                         if (isStory) {
                             EnableStoryDialogText(self, origText, finalStr);
                         } else if (isTalkBubble) {
