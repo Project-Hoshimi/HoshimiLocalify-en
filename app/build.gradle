@@ -17,8 +17,8 @@ android {
         applicationId "io.github.tokanada.hoshimi.localify"
         minSdk 29
         targetSdk 34
-        versionCode 17
-        versionName "v1.6.0"
+        versionCode 18
+        versionName "v1.7.0"
         buildConfigField "String", "VERSION_NAME", "\"${versionName}\""
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
