@@ -4044,9 +4044,156 @@ namespace HoshimiLocal::HookMain {
         busy = false;
     }
 
+    // Story episode selector: each card lists the episode's characters as a row of
+    // "#Name" hashtags under CharacterNames (a horizontal layout). The English
+    // hashtags are wider than the card and run into the next card (#39). Whenever
+    // one of them is set, rescale the whole row from the cached design font sizes
+    // so the sum of preferred widths fits the CharacterNames rect width.
+    void FitStoryHashtagRow(void* textComponent) {
+        if (!textComponent || !IsNativeObjectAlive(textComponent)) return;
+        auto klass = Il2cppUtils::get_class_from_instance(textComponent);
+        if (!klass || !klass->name || strcmp(klass->name, "SolisText") != 0) return;
+
+        // Classify by the CURRENT path on every call: cells are pooled, so a stale
+        // pointer may belong to a different screen now (same rule as the other fits).
+        const std::string path = GetUnityComponentPath(textComponent);
+        if (path.find("EpisodeSlideList/") == std::string::npos ||
+            path.find("/CharacterNames/SolisText") == std::string::npos) return;
+
+        static thread_local bool busy = false;
+        if (busy) return;
+        ScopedThreadFlag busyGuard(busy);
+
+        static auto sh_get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
+        static auto sh_get_parent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_parent");
+        static auto sh_get_childCount = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_childCount");
+        static auto sh_GetChild = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "GetChild", {"System.Int32"});
+        static auto sh_getComponent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "GameObject", "GetComponent", {"System.Type"});
+        static auto sh_get_gameObject = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_gameObject");
+        static auto sh_get_activeSelf = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "GameObject", "get_activeSelf");
+        static auto sh_get_rect = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_rect");
+        static auto sh_get_fontSize = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSize");
+        static auto sh_set_fontSize = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSize", {"System.Single"});
+        static auto sh_getPreferredValues = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "GetPreferredValues", {"System.String"});
+        static auto sh_get_text = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_text");
+        static auto sh_get_tmpTextClass = Il2cppUtils::GetClass("Unity.TextMeshPro.dll", "TMPro", "TMP_Text");
+        if (!sh_get_transform || !sh_get_parent || !sh_get_childCount || !sh_GetChild ||
+            !sh_getComponent || !sh_get_gameObject || !sh_get_activeSelf || !sh_get_rect ||
+            !sh_get_fontSize || !sh_set_fontSize || !sh_getPreferredValues ||
+            !sh_get_text || !sh_get_tmpTextClass) return;
+
+        // The row is the parent CharacterNames transform of this hashtag.
+        void* tr = sh_get_transform->Invoke<void*>(textComponent);
+        if (!tr) return;
+        void* rowTr = sh_get_parent->Invoke<void*>(tr);
+        if (!rowTr || !IsNativeObjectAlive(rowTr)) return;
+        if (GetUnityObjectName(rowTr) != "CharacterNames") return;
+
+        // Collect the active hashtag children of the row, in hierarchy order.
+        std::vector<void*> children;
+        const int childCount = sh_get_childCount->Invoke<int>(rowTr);
+        for (int i = 0; i < childCount && i < 32; ++i) {
+            void* childTr = sh_GetChild->Invoke<void*>(rowTr, i);
+            if (!childTr || !IsNativeObjectAlive(childTr)) continue;
+            // Skip inactive children: the game toggles name labels per card.
+            if (sh_get_activeSelf) {
+                void* go = sh_get_gameObject->Invoke<void*>(childTr);
+                if (go && IsNativeObjectAlive(go) && !sh_get_activeSelf->Invoke<bool>(go)) continue;
+            }
+            children.push_back(childTr);
+        }
+        if (children.empty()) return;
+
+        // Available width: the CharacterNames rect itself (its width IS the card's
+        // content area this row sits in; no HorizontalLayoutGroup spacing getter is
+        // available, so spacing is approximated as 0 -- the shrink factor absorbs
+        // the leftover slack before the floor kicks in).
+        const auto rowRect = sh_get_rect->Invoke<UnityResolve::UnityType::Rect>(rowTr);
+        const float avail = rowRect.fWidth;
+        if (avail <= 1.0f) return;
+
+        // Design size per child: captured on first sight and RE-validated by path on
+        // every call (cells are pooled: a pointer reused by another screen must not
+        // inherit a stale shrunk size). An unset pointer is (re)classified from its
+        // current font size; a pointer already classified as a hashtag keeps its
+        // cached design size.
+        struct HashtagInfo { bool seen = false; float designSize = 0.0f; };
+        static std::unordered_map<void*, HashtagInfo> sh_info{};
+        static const void* sh_ownerRow = nullptr;
+        const int n = static_cast<int>(children.size());
+        std::vector<void*> comps;
+        comps.reserve(n);
+        float sum = 0.0f;
+        for (void* childTr : children) {
+            void* go = sh_get_gameObject->Invoke<void*>(childTr);
+            if (!go || !IsNativeObjectAlive(go)) return;
+            void* comp = sh_getComponent->Invoke<void*>(go, sh_get_tmpTextClass->GetType());
+            if (!comp || !IsNativeObjectAlive(comp)) return;
+            auto& info = sh_info[comp];
+            const bool isCurrent = (comp == textComponent);
+            if (isCurrent || sh_ownerRow != rowTr) {
+                // Fresh for this row (or this very child was just set): classify from
+                // the CURRENT font size -- the design size of a pooled child.
+                const float raw = sh_get_fontSize->Invoke<float>(comp);
+                if (raw <= 0.0f) return;
+                info.seen = true;
+                info.designSize = raw;
+            } else if (!info.seen) {
+                // Not this child and not yet classified: only classify from a
+                // path-verified hashtag, else the row state is indeterminate.
+                const std::string childPath = GetUnityComponentPath(comp);
+                if (childPath.find("EpisodeSlideList/") == std::string::npos ||
+                    childPath.find("/CharacterNames/SolisText") == std::string::npos) return;
+                const float raw = sh_get_fontSize->Invoke<float>(comp);
+                if (raw <= 0.0f) return;
+                info.seen = true;
+                info.designSize = raw;
+            }
+            if (info.designSize <= 0.0f) return;
+            sh_ownerRow = rowTr;
+            comps.push_back(comp);
+            sum += info.designSize;
+        }
+        if (comps.empty()) return;
+
+        // Sum of preferred widths at the design size: measure each child after
+        // temporarily restoring its design font size (names are set one child at a
+        // time; this makes the last call produce the final result).
+        std::vector<float> prefs(comps.size(), 0.0f);
+        for (size_t i = 0; i < comps.size(); ++i) {
+            sh_set_fontSize->Invoke<void>(comps[i], sh_info[comps[i]].designSize);
+            auto* str = sh_get_text->Invoke<Il2cppString*>(comps[i]);
+            if (!str) return;
+            const auto pref = sh_getPreferredValues->Invoke<UnityResolve::UnityType::Vector2>(comps[i], str);
+            if (pref.x < 0.0f) return;
+            prefs[i] = pref.x;
+        }
+        float prefSum = 0.0f;
+        for (float p : prefs) prefSum += p;
+
+        // One uniform scale for the whole row; floor at 60% of the design size.
+        float scale = 1.0f;
+        if (prefSum > avail && prefSum > 0.0f) {
+            scale = avail / prefSum;
+            const float floorScale = 0.6f;
+            if (scale < floorScale) scale = floorScale;
+        }
+        for (size_t i = 0; i < comps.size(); ++i) {
+            sh_set_fontSize->Invoke<void>(comps[i], sh_info[comps[i]].designSize * scale);
+        }
+
+        static int storyHashtagFitLogCount = 0;
+        if (std::fabs(scale - 1.0f) > 0.01f || storyHashtagFitLogCount == 0) {
+            Log::InfoFmt("[StoryHashtagFit] n=%d sum=%.1f avail=%.1f scale=%.3f",
+                         n, prefSum, avail, scale);
+            ++storyHashtagFitLogCount;
+        }
+    }
+
     void ProbeTextComponent(void* textComponent, const std::string& text) {
         ProbeScreenRoot(textComponent);
         TryApplyLiveHudGeometry(textComponent, text);
+        FitStoryHashtagRow(textComponent);
         FitOrientationSelectorLabel(textComponent, text);
         FitCallHistorySheetTitle(textComponent, text);
         FitOfficePointLabel(textComponent);
