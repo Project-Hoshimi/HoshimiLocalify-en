@@ -4702,8 +4702,8 @@ namespace HoshimiLocal::HookMain {
     // ("Ch. {0}") without a separator ("Starry Sky ArcCh. 1" -> "Starry Sky Arc
     // Ch. 1"). Applies only when "Ch. " is followed by one or more ASCII digits
     // and the character before "Ch." is not already a space. Returns the
-    // adjusted string, or an empty string when no adjustment applies. Gated by
-    // the component path; the caller decides whether the change is forced.
+    // adjusted string, or the input unchanged when no adjustment applies. Gated by
+    // the StoryTitle component path.
     std::string GetStoryTitleChapterSpacingFix(void* self, const std::string& finalStr) {
         if (!self || !IsNativeObjectAlive(self) || finalStr.empty()) return finalStr;
         const size_t chPos = finalStr.find("Ch. ");
