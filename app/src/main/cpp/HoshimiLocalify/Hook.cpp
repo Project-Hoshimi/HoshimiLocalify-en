@@ -4044,9 +4044,205 @@ namespace HoshimiLocal::HookMain {
         busy = false;
     }
 
+    // Set while FitStoryHashtagRow measures/restores the hashtag font sizes;
+    // GetPreferredValues re-enters the TMP text hooks (see TMP_Text_PopulateTextBackingArray),
+    // which must pass straight through to the originals while it is set.
+    static thread_local bool storyHashtagMeasuring = false;
+
+    // Story episode selector: each card lists the episode's characters as a row of
+    // "#Name" hashtags under CharacterNames (a horizontal layout). The English
+    // hashtags are wider than the card and run into the next card (#39). Whenever
+    // one of them is set, rescale the whole row from the cached design font sizes
+    // so the sum of preferred widths fits the available width.
+    void FitStoryHashtagRow(void* textComponent, const std::string& text) {
+        if (storyHashtagMeasuring) return;
+        if (!textComponent || !IsNativeObjectAlive(textComponent)) return;
+        auto klass = Il2cppUtils::get_class_from_instance(textComponent);
+        if (!klass || !klass->name || strcmp(klass->name, "SolisText") != 0) return;
+
+        // Classify by the CURRENT path on every call: cells are pooled, so a stale
+        // pointer may belong to a different screen now (same rule as the other fits).
+        const std::string path = GetUnityComponentPath(textComponent);
+        if (path.find("EpisodeSlideList/") == std::string::npos ||
+            path.find("/CharacterNames/SolisText") == std::string::npos) return;
+
+        static thread_local bool busy = false;
+        if (busy) return;
+        ScopedThreadFlag busyGuard(busy);
+        ScopedThreadFlag measureGuard(storyHashtagMeasuring);
+
+        static auto sh_get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
+        static auto sh_get_parent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_parent");
+        static auto sh_get_childCount = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_childCount");
+        static auto sh_GetChild = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "GetChild", {"System.Int32"});
+        static auto sh_getComponent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "GameObject", "GetComponent", {"System.Type"});
+        static auto sh_get_gameObject = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_gameObject");
+        static auto sh_get_activeSelf = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "GameObject", "get_activeSelf");
+        static auto sh_get_rect = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_rect");
+        static auto sh_get_fontSize = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSize");
+        static auto sh_set_fontSize = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSize", {"System.Single"});
+        static auto sh_getPreferredValues = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "GetPreferredValues", {"System.String"});
+        static auto sh_get_tmpTextClass = Il2cppUtils::GetClass("Unity.TextMeshPro.dll", "TMPro", "TMP_Text");
+        if (!sh_get_transform || !sh_get_parent || !sh_get_childCount || !sh_GetChild ||
+            !sh_getComponent || !sh_get_gameObject || !sh_get_activeSelf || !sh_get_rect ||
+            !sh_get_fontSize || !sh_set_fontSize || !sh_getPreferredValues ||
+            !sh_get_tmpTextClass) return;
+
+        // The row is the parent CharacterNames transform of this hashtag.
+        void* tr = sh_get_transform->Invoke<void*>(textComponent);
+        if (!tr) return;
+        void* rowTr = sh_get_parent->Invoke<void*>(tr);
+        if (!rowTr || !IsNativeObjectAlive(rowTr)) return;
+        if (GetUnityObjectName(rowTr) != "CharacterNames") return;
+        // CharacterNames may carry a ContentSizeFitter, so its own rect width can
+        // grow with its content; cap it by the parent ("Content") width.
+        const float rowWidth = sh_get_rect->Invoke<UnityResolve::UnityType::Rect>(rowTr).fWidth;
+        void* parentTr = sh_get_parent->Invoke<void*>(rowTr);
+        float parentWidth = 0.0f;
+        if (parentTr && IsNativeObjectAlive(parentTr)) {
+            parentWidth = sh_get_rect->Invoke<UnityResolve::UnityType::Rect>(parentTr).fWidth;
+        }
+        const float avail = (parentWidth > 1.0f) ? std::min(rowWidth, parentWidth) : rowWidth;
+        if (avail <= 1.0f) return;
+
+        // Collect the active hashtag children of the row, in hierarchy order.
+        std::vector<void*> children;
+        const int childCount = sh_get_childCount->Invoke<int>(rowTr);
+        for (int i = 0; i < childCount && i < 32; ++i) {
+            void* childTr = sh_GetChild->Invoke<void*>(rowTr, i);
+            if (!childTr || !IsNativeObjectAlive(childTr)) continue;
+            // Skip inactive children: the game toggles name labels per card.
+            if (sh_get_activeSelf) {
+                void* go = sh_get_gameObject->Invoke<void*>(childTr);
+                if (go && IsNativeObjectAlive(go) && !sh_get_activeSelf->Invoke<bool>(go)) continue;
+            }
+            children.push_back(childTr);
+        }
+        if (children.empty()) return;
+
+        // Per-child design font size. The current fontSize is validated against the
+        // recorded applied size: a mismatch (or no record) means the game reset the
+        // label or reused the pooled cell, so the current size IS the design size.
+        // Otherwise keep the cached design size -- never re-shrink on later passes.
+        struct HashtagInfo { bool seen = false; float designSize = 0.0f; float appliedSize = 0.0f; };
+        static std::unordered_map<void*, HashtagInfo> sh_info{};
+        const int n = static_cast<int>(children.size());
+        std::vector<void*> comps;
+        comps.reserve(n);
+        for (void* childTr : children) {
+            void* go = sh_get_gameObject->Invoke<void*>(childTr);
+            if (!go || !IsNativeObjectAlive(go)) continue;
+            void* comp = sh_getComponent->Invoke<void*>(go, sh_get_tmpTextClass->GetType());
+            if (!comp || !IsNativeObjectAlive(comp)) continue;
+            auto& info = sh_info[comp];
+            const float current = sh_get_fontSize->Invoke<float>(comp);
+            if (current <= 0.0f) continue;
+            if (!info.seen || std::fabs(current - info.appliedSize) > 0.01f) {
+                // Fresh, or the game reset/reused the label: the current font size
+                // is the design size.
+                info.seen = true;
+                info.designSize = current;
+            } else if (comp != textComponent) {
+                // A cached child that is not the one being set: only classify it as
+                // a hashtag when its current path verifies it, else the row state
+                // is indeterminate.
+                const std::string childPath = GetUnityComponentPath(comp);
+                if (childPath.find("EpisodeSlideList/") == std::string::npos ||
+                    childPath.find("/CharacterNames/SolisText") == std::string::npos) continue;
+            }
+            if (info.designSize <= 0.0f) continue;
+            comps.push_back(comp);
+        }
+        if (comps.empty()) return;
+
+        // Preferred widths at the design size. Measure first; apply the sizes to
+        // every child only in the final loop, so a row is never left half-restored.
+        // Auto-sizing and word wrapping are off while measuring so GetPreferredValues
+        // reports the raw single-line width (same helpers as FitRewardQualityLabel).
+        static auto sh_get_text = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_text");
+        static auto sh_set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
+        static auto sh_set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+        if (sh_set_enableAutoSizing) sh_set_enableAutoSizing->Invoke<void>(textComponent, false);
+        if (sh_set_enableWordWrapping) sh_set_enableWordWrapping->Invoke<void>(textComponent, false);
+        std::vector<float> prefs(comps.size(), 0.0f);
+        for (size_t i = 0; i < comps.size(); ++i) {
+            if (sh_set_enableAutoSizing) sh_set_enableAutoSizing->Invoke<void>(comps[i], false);
+            if (sh_set_enableWordWrapping) sh_set_enableWordWrapping->Invoke<void>(comps[i], false);
+            sh_set_fontSize->Invoke<void>(comps[i], sh_info[comps[i]].designSize);
+            Il2cppString* str = nullptr;
+            if (comps[i] == textComponent) {
+                str = Il2cppString::New(text);
+            } else {
+                str = sh_get_text->Invoke<Il2cppString*>(comps[i]);
+            }
+            if (str) {
+                const auto pref = sh_getPreferredValues->Invoke<UnityResolve::UnityType::Vector2>(comps[i], str);
+                if (pref.x >= 0.0f) prefs[i] = pref.x;
+            }
+            // A null string or a negative width counts as width 0; the child is
+            // still sized, and the row is never abandoned half-restored.
+        }
+        float prefSum = 0.0f;
+        for (float p : prefs) prefSum += p;
+
+        // Fixed cost from the row's HorizontalLayoutGroup: spacing between the
+        // children and left/right padding do not scale with the font size.
+        static auto sh_get_spacing = Il2cppUtils::GetMethod("UnityEngine.UI.dll", "UnityEngine.UI", "HorizontalOrVerticalLayoutGroup", "get_spacing");
+        static auto sh_get_padding = Il2cppUtils::GetMethod("UnityEngine.UI.dll", "UnityEngine.UI", "LayoutGroup", "get_padding");
+        static auto sh_get_layoutClass = Il2cppUtils::GetClass("UnityEngine.UI.dll", "UnityEngine.UI", "HorizontalLayoutGroup");
+        static auto sh_get_rectOffset_left = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectOffset", "get_left");
+        static auto sh_get_rectOffset_right = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectOffset", "get_right");
+        // The spacing/padding getters live on the row's HorizontalLayoutGroup
+        // component, not on its Transform.
+        void* layoutComp = nullptr;
+        if (sh_getComponent && sh_get_layoutClass && sh_get_gameObject) {
+            void* rowGo = sh_get_gameObject->Invoke<void*>(rowTr);
+            if (rowGo && IsNativeObjectAlive(rowGo)) {
+                layoutComp = sh_getComponent->Invoke<void*>(rowGo, sh_get_layoutClass->GetType());
+                if (!layoutComp || !IsNativeObjectAlive(layoutComp)) layoutComp = nullptr;
+            }
+        }
+        float spacing = 0.0f;
+        if (sh_get_spacing && layoutComp) spacing = sh_get_spacing->Invoke<float>(layoutComp);
+        int padL = 0;
+        int padR = 0;
+        if (sh_get_padding && layoutComp) {
+            if (const auto pad = sh_get_padding->Invoke<void*>(layoutComp)) {
+                if (sh_get_rectOffset_left) padL = sh_get_rectOffset_left->Invoke<int>(pad);
+                if (sh_get_rectOffset_right) padR = sh_get_rectOffset_right->Invoke<int>(pad);
+            }
+        }
+        const float gapSum = spacing * static_cast<float>(n - 1) + static_cast<float>(padL + padR);
+
+        // One uniform scale for the whole row; floor at 60% of the design size.
+        // required = prefSum + spacing*(n-1) + padL + padR; the fixed cost does not
+        // scale, so scale = (avail - gapSum) / prefSum when the row overflows.
+        float scale = 1.0f;
+        if (prefSum > 0.0f && prefSum + gapSum > avail) {
+            const float denom = prefSum;
+            scale = (avail - gapSum) / denom;
+            const float floorScale = 0.6f;
+            if (scale < floorScale) scale = floorScale;
+        }
+        for (size_t i = 0; i < comps.size(); ++i) {
+            const float applied = sh_info[comps[i]].designSize * scale;
+            sh_set_fontSize->Invoke<void>(comps[i], applied);
+            sh_info[comps[i]].appliedSize = applied;
+        }
+
+        static int storyHashtagFitLogCount = 0;
+        if (storyHashtagFitLogCount < 40 &&
+            (std::fabs(scale - 1.0f) > 0.01f || storyHashtagFitLogCount == 0)) {
+            Log::InfoFmt("[StoryHashtagFit] n=%d sum=%.1f row=%.1f parent=%.1f avail=%.1f scale=%.3f sp=%.1f",
+                         n, prefSum, rowWidth, parentWidth, avail, scale, spacing);
+            ++storyHashtagFitLogCount;
+        }
+    }
+
     void ProbeTextComponent(void* textComponent, const std::string& text) {
         ProbeScreenRoot(textComponent);
         TryApplyLiveHudGeometry(textComponent, text);
+        FitStoryHashtagRow(textComponent, text);
         FitOrientationSelectorLabel(textComponent, text);
         FitCallHistorySheetTitle(textComponent, text);
         FitOfficePointLabel(textComponent);
@@ -4656,6 +4852,7 @@ namespace HoshimiLocal::HookMain {
     // Set while FitLoveMessageBubble measures via GetPreferredValues, which
     // re-enters PopulateTextBackingArray; hooks must pass straight through.
     static thread_local bool loveMeasuring = false;
+
 
     void FitLoveMessageBubble(void* textComponent, std::string& text) {
         if (loveMeasuring) return;
@@ -5273,7 +5470,7 @@ namespace HoshimiLocal::HookMain {
         DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         FilterSheetCellLabelOnExit filterSheetCellLabelOnExit{self};
         PhotoHeaderTitleOnExit photoHeaderTitleOnExit{self};
-        if (!text || loveMeasuring || filterSheetMeasuringComponent == self) {
+        if (!text || loveMeasuring || storyHashtagMeasuring || filterSheetMeasuringComponent == self) {
             return TMP_Text_PopulateTextBackingArray_Orig(self, text, start, length);
         }
 
@@ -5329,6 +5526,9 @@ namespace HoshimiLocal::HookMain {
     }
 
     DEFINE_HOOK(void, TMP_Text_set_text, (void* self, Il2cppString* value, void* mtd)) {
+        if (storyHashtagMeasuring) {
+            return TMP_Text_set_text_Orig(self, value, mtd);
+        }
         DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         FilterSheetCellLabelOnExit filterSheetCellLabelOnExit{self};
         PhotoHeaderTitleOnExit photoHeaderTitleOnExit{self};
@@ -5383,6 +5583,9 @@ namespace HoshimiLocal::HookMain {
     }
 
     DEFINE_HOOK(void, TMP_Text_SetText_1, (void* self, Il2cppString* sourceText, void* mtd)) {
+        if (storyHashtagMeasuring) {
+            return TMP_Text_SetText_1_Orig(self, sourceText, mtd);
+        }
         DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         FilterSheetCellLabelOnExit filterSheetCellLabelOnExit{self};
         PhotoHeaderTitleOnExit photoHeaderTitleOnExit{self};
@@ -5437,6 +5640,9 @@ namespace HoshimiLocal::HookMain {
     }
 
     DEFINE_HOOK(void, TMP_Text_SetText_2, (void* self, Il2cppString* sourceText, bool syncTextInputBox, void* mtd)) {
+        if (storyHashtagMeasuring) {
+            return TMP_Text_SetText_2_Orig(self, sourceText, syncTextInputBox, mtd);
+        }
         DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         FilterSheetCellLabelOnExit filterSheetCellLabelOnExit{self};
         PhotoHeaderTitleOnExit photoHeaderTitleOnExit{self};
@@ -5569,6 +5775,9 @@ namespace HoshimiLocal::HookMain {
 
     // Legacy UnityEngine.UI.Text hook (non-TMP UI such as gifts/mail)
     DEFINE_HOOK(void, UIText_set_text, (void* self, Il2cppString* value)) {
+        if (storyHashtagMeasuring) {
+            return UIText_set_text_Orig(self, value);
+        }
         if (!value) {
             return UIText_set_text_Orig(self, value);
         }
@@ -5609,6 +5818,10 @@ namespace HoshimiLocal::HookMain {
 
     // TMP_Text.SetCharArray(char[], int, int) — 선물함 설명 문구는 이 경로를 통해 설정합니다.
     DEFINE_HOOK(void, TMP_Text_SetCharArray, (void* self, void* charArray, int start, int count, void* mtd)) {
+        if (storyHashtagMeasuring) {
+            TMP_Text_SetCharArray_Orig(self, charArray, start, count, mtd);
+            return;
+        }
         DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         FilterSheetCellLabelOnExit filterSheetCellLabelOnExit{self};
         PhotoHeaderTitleOnExit photoHeaderTitleOnExit{self};
