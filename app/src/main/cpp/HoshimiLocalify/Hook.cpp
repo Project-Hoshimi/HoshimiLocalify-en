@@ -4239,10 +4239,201 @@ namespace HoshimiLocal::HookMain {
         }
     }
 
+    // Set while FitStoryChapterRow measures/restores the chapter-number font size;
+    // GetPreferredValues re-enters the TMP text hooks, which must pass straight
+    // through to the originals while it is set (same rule as storyHashtagMeasuring).
+    static thread_local bool storyChapterMeasuring = false;
+
+    // Story chapter list rows (path "ChapterListCell(Clone)/StoryChapter/Block/"):
+    // StoryChapterNumber (design font 88) sits at x=8 and StoryChapterName at
+    // x=180, so a long English number ("Chapter 3", preferred width ~483 at 88)
+    // overdraws the name (#38). Whenever either label is set, if the name's
+    // effective text is non-empty, shrink the number's font size so its preferred
+    // width fits the gap left before the name (minus a 12px margin); if the name
+    // is empty (main story list), restore the design size. StoryChapterName's own
+    // size/position and StoryEpisodeProgress are never touched.
+    void FitStoryChapterRow(void* textComponent, const std::string& text) {
+        if (storyChapterMeasuring) return;
+        if (!textComponent || !IsNativeObjectAlive(textComponent)) return;
+        auto klass = Il2cppUtils::get_class_from_instance(textComponent);
+        if (!klass || !klass->name || strcmp(klass->name, "SolisText") != 0) return;
+
+        // Classify by the CURRENT path on every call: cells are pooled, so a stale
+        // pointer may belong to a different screen now (same rule as the other fits).
+        const std::string path = GetUnityComponentPath(textComponent);
+        const bool isNumber = path.find("ChapterListCell(Clone)/StoryChapter/Block/StoryChapterNumber") != std::string::npos;
+        const bool isName = path.find("ChapterListCell(Clone)/StoryChapter/Block/StoryChapterName") != std::string::npos;
+        if (!isNumber && !isName) return;
+
+        static thread_local bool busy = false;
+        if (busy) return;
+        ScopedThreadFlag busyGuard(busy);
+        ScopedThreadFlag measureGuard(storyChapterMeasuring);
+
+        static auto scr_get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
+        static auto scr_get_parent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_parent");
+        static auto scr_get_childCount = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_childCount");
+        static auto scr_GetChild = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "GetChild", {"System.Int32"});
+        static auto scr_get_gameObject = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_gameObject");
+        static auto scr_get_name = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Object", "get_name");
+        static auto scr_get_tmpTextClass = Il2cppUtils::GetClass("Unity.TextMeshPro.dll", "TMPro", "TMP_Text");
+        static auto scr_get_fontSize = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSize");
+        static auto scr_set_fontSize = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSize", {"System.Single"});
+        static auto scr_get_text = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_text");
+        static auto scr_getPreferredValues = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "GetPreferredValues", {"System.String"});
+        static auto scr_set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
+        static auto scr_set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+        if (!scr_get_transform || !scr_get_parent || !scr_get_childCount || !scr_GetChild ||
+            !scr_get_gameObject || !scr_get_name || !scr_get_tmpTextClass ||
+            !scr_get_fontSize || !scr_set_fontSize || !scr_get_text ||
+            !scr_getPreferredValues) return;
+
+        void* tr = scr_get_transform->Invoke<void*>(textComponent);
+        if (!tr || !IsNativeObjectAlive(tr)) return;
+        void* blockTr = scr_get_parent->Invoke<void*>(tr);
+        if (!blockTr || !IsNativeObjectAlive(blockTr)) return;
+        if (GetUnityObjectName(blockTr) != "Block") return;
+
+        // Find the sibling number and name labels under the same Block by name.
+        void* numberComp = nullptr;
+        void* nameComp = nullptr;
+        const int childCount = scr_get_childCount->Invoke<int>(blockTr);
+        for (int i = 0; i < childCount && i < 32; ++i) {
+            void* childTr = scr_GetChild->Invoke<void*>(blockTr, i);
+            if (!childTr || !IsNativeObjectAlive(childTr)) continue;
+            void* go = scr_get_gameObject->Invoke<void*>(childTr);
+            if (!go || !IsNativeObjectAlive(go)) continue;
+            const std::string goName = GetUnityObjectName(go);
+            if (goName != "StoryChapterNumber" && goName != "StoryChapterName") continue;
+            static auto scr_getComponent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "GameObject", "GetComponent", {"System.Type"});
+            if (!scr_getComponent) continue;
+            void* comp = scr_getComponent->Invoke<void*>(go, scr_get_tmpTextClass->GetType());
+            if (!comp || !IsNativeObjectAlive(comp)) continue;
+            if (goName == "StoryChapterNumber") numberComp = comp;
+            else nameComp = comp;
+        }
+        // The label being set is always one of the two, by the path check above.
+        if (isNumber) numberComp = textComponent;
+        else nameComp = textComponent;
+        if (!numberComp || !nameComp) return;
+
+        // Texts: the incoming text for whichever label is being set. The number's
+        // current text is NEVER read via get_text (the game sets it through a path
+        // that doesn't update m_text, so get_text returns a stale string); the name
+        // is a normal set_text label, so its current text may be read.
+        Il2cppString* numberStr = nullptr;
+        Il2cppString* nameStr = nullptr;
+        std::string numberText;
+        std::string nameText;
+        if (isNumber) {
+            numberStr = Il2cppString::New(text);
+            numberText = text;
+            nameStr = scr_get_text->Invoke<Il2cppString*>(nameComp);
+            nameText = nameStr ? nameStr->ToString() : std::string();
+        } else {
+            nameStr = Il2cppString::New(text);
+            nameText = text;
+        }
+
+        // Design font size of the number. Cache both the design size and the last
+        // applied size so we can tell whether the game reset or reused this label.
+        struct ChapterNumberInfo { bool seen = false; float designSize = 0.0f; float appliedSize = 0.0f; float cachedPrefWidth = 0.0f; };
+        static std::unordered_map<void*, ChapterNumberInfo> scr_info{};
+        auto& info = scr_info[numberComp];
+        const float current = scr_get_fontSize->Invoke<float>(numberComp);
+        if (current <= 0.0f) return;
+        if (!info.seen || std::fabs(current - info.appliedSize) > 0.01f) {
+            // Fresh, or the game reset/reused the label: current font size IS the design size.
+            info.seen = true;
+            info.designSize = current;
+        }
+        if (info.designSize <= 0.0f) return;
+
+        // While the NAME is being set, never touch the number's text buffer: use the
+        // cached preferred width measured at the last number set.
+        if (!isNumber) {
+            if (nameText.empty()) {
+                if (std::fabs(current - info.designSize) > 0.01f) {
+                    scr_set_fontSize->Invoke<void>(numberComp, info.designSize);
+                    info.appliedSize = info.designSize;
+                }
+                return;
+            }
+            if (info.cachedPrefWidth <= 0.0f) return;
+
+            // anchoredPosition.x of number and name: the plain RectTransform getters
+            // are unavailable in this build, so read through the *_Injected pointers.
+            ImageDebugVector2 numberAp{}, nameAp{};
+            if (!ReadRectTransformVec2(numberComp, false, &numberAp)) return;
+            if (!ReadRectTransformVec2(nameComp, false, &nameAp)) return;
+            const float avail = nameAp.x - numberAp.x - 12.0f;
+            if (avail <= 0.0f) return;
+
+            const float scale = std::min(1.0f, avail / info.cachedPrefWidth);
+            const float applied = info.designSize * scale;
+            scr_set_fontSize->Invoke<void>(numberComp, applied);
+            info.appliedSize = applied;
+
+            static int storyChapterFitLogCount = 0;
+            if (storyChapterFitLogCount < 40 && std::fabs(scale - 1.0f) > 0.01f) {
+                Log::InfoFmt("[StoryChapterFit] num=%.60s name=%.60s design=%.1f pref=%.1f avail=%.1f scale=%.3f",
+                             numberText.c_str(), nameText.c_str(), info.designSize, info.cachedPrefWidth, avail, scale);
+                ++storyChapterFitLogCount;
+            }
+            return;
+        }
+
+        // While the NUMBER is being set: measure the incoming text (the original
+        // setter runs afterwards and refills the buffer with that same text).
+        if (numberText.empty()) {
+            info.cachedPrefWidth = 0.0f;
+            return;
+        }
+
+        // Preferred width of the number's incoming text at the design size.
+        // Auto-sizing and word wrapping are off while measuring so
+        // GetPreferredValues reports the raw single-line width.
+        if (scr_set_enableAutoSizing) scr_set_enableAutoSizing->Invoke<void>(numberComp, false);
+        if (scr_set_enableWordWrapping) scr_set_enableWordWrapping->Invoke<void>(numberComp, false);
+        scr_set_fontSize->Invoke<void>(numberComp, info.designSize);
+        const auto pref = scr_getPreferredValues->Invoke<UnityResolve::UnityType::Vector2>(numberComp, numberStr);
+        if (pref.x <= 0.0f) return;
+        info.cachedPrefWidth = pref.x;
+
+        if (nameText.empty()) {
+            if (std::fabs(current - info.designSize) > 0.01f) {
+                scr_set_fontSize->Invoke<void>(numberComp, info.designSize);
+                info.appliedSize = info.designSize;
+            }
+            return;
+        }
+
+        // anchoredPosition.x of number and name: the plain RectTransform getters
+        // are unavailable in this build, so read through the *_Injected pointers.
+        ImageDebugVector2 numberAp{}, nameAp{};
+        if (!ReadRectTransformVec2(numberComp, false, &numberAp)) return;
+        if (!ReadRectTransformVec2(nameComp, false, &nameAp)) return;
+        const float avail = nameAp.x - numberAp.x - 12.0f;
+        if (avail <= 0.0f) return;
+
+        float scale = std::min(1.0f, avail / pref.x);
+        const float applied = info.designSize * scale;
+        scr_set_fontSize->Invoke<void>(numberComp, applied);
+        info.appliedSize = applied;
+
+        static int storyChapterFitLogCount = 0;
+        if (storyChapterFitLogCount < 40 && std::fabs(scale - 1.0f) > 0.01f) {
+            Log::InfoFmt("[StoryChapterFit] num=%.60s name=%.60s design=%.1f pref=%.1f avail=%.1f scale=%.3f",
+                         numberText.c_str(), nameText.c_str(), info.designSize, pref.x, avail, scale);
+            ++storyChapterFitLogCount;
+        }
+    }
+
     void ProbeTextComponent(void* textComponent, const std::string& text) {
         ProbeScreenRoot(textComponent);
         TryApplyLiveHudGeometry(textComponent, text);
         FitStoryHashtagRow(textComponent, text);
+        FitStoryChapterRow(textComponent, text);
         FitOrientationSelectorLabel(textComponent, text);
         FitCallHistorySheetTitle(textComponent, text);
         FitOfficePointLabel(textComponent);
@@ -4552,6 +4743,30 @@ namespace HoshimiLocal::HookMain {
         auto finalStr = FixLigature(hasTrans ? transText : origText);
         Local::DumpRemainingJapaneseText(finalStr);
         return finalStr;
+    }
+
+    // StoryTitle header only (#38): insert a single space before "Ch." when the
+    // game concatenated the arc name with the localized "story.chapter" string
+    // ("Ch. {0}") without a separator ("Starry Sky ArcCh. 1" -> "Starry Sky Arc
+    // Ch. 1"). Applies only when "Ch. " is followed by one or more ASCII digits
+    // and the character before "Ch." is not already a space. Returns the
+    // adjusted string, or the input unchanged when no adjustment applies. Gated by
+    // the StoryTitle component path.
+    std::string GetStoryTitleChapterSpacingFix(void* self, const std::string& finalStr) {
+        if (!self || !IsNativeObjectAlive(self) || finalStr.empty()) return finalStr;
+        const size_t chPos = finalStr.find("Ch. ");
+        if (chPos == std::string::npos || chPos == 0) return finalStr;
+        const char prev = finalStr[chPos - 1];
+        if (prev == ' ') return finalStr;
+        bool afterIsDigits = false;
+        for (size_t i = chPos + 4; i < finalStr.size(); ++i) {
+            const char c = finalStr[i];
+            if (c >= '0' && c <= '9') afterIsDigits = true;
+            else break;
+        }
+        if (!afterIsDigits) return finalStr;
+        if (GetUnityComponentPath(self).find("HeaderImageContainer/StoryInfo/Layout/StoryTitle") == std::string::npos) return finalStr;
+        return finalStr.substr(0, chPos) + " " + finalStr.substr(chPos);
     }
 
     bool HasTextLayoutMarker(const std::string& text) {
@@ -5470,7 +5685,7 @@ namespace HoshimiLocal::HookMain {
         DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         FilterSheetCellLabelOnExit filterSheetCellLabelOnExit{self};
         PhotoHeaderTitleOnExit photoHeaderTitleOnExit{self};
-        if (!text || loveMeasuring || storyHashtagMeasuring || filterSheetMeasuringComponent == self) {
+        if (!text || loveMeasuring || storyHashtagMeasuring || storyChapterMeasuring || filterSheetMeasuringComponent == self) {
             return TMP_Text_PopulateTextBackingArray_Orig(self, text, start, length);
         }
 
@@ -5496,7 +5711,7 @@ namespace HoshimiLocal::HookMain {
         if (TryMakeVenusRewardButtonText(self, origText, &transText)) hasTrans = true;
         if (TryMakePhotoDevelopingText(self, origText, &transText)) hasTrans = true;
         TryFitCardNameText(self, origText, &transText, hasTrans);
-        std::string finalStr = MakeLocalizedText(origText, transText, hasTrans);
+        std::string finalStr = GetStoryTitleChapterSpacingFix(self, MakeLocalizedText(origText, transText, hasTrans));
 
         if (hasTrans || finalStr != origText || HasTextLayoutMarker(finalStr) || isStory || isTalkBubble || isLoveBubble) {
             ApplyTextLayoutMarkers(self, finalStr);
@@ -5529,6 +5744,9 @@ namespace HoshimiLocal::HookMain {
         if (storyHashtagMeasuring) {
             return TMP_Text_set_text_Orig(self, value, mtd);
         }
+        if (storyChapterMeasuring) {
+            return TMP_Text_set_text_Orig(self, value, mtd);
+        }
         DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         FilterSheetCellLabelOnExit filterSheetCellLabelOnExit{self};
         PhotoHeaderTitleOnExit photoHeaderTitleOnExit{self};
@@ -5554,7 +5772,7 @@ namespace HoshimiLocal::HookMain {
         if (TryMakeVenusRewardButtonText(self, origText, &transText)) hasTrans = true;
         if (TryMakePhotoDevelopingText(self, origText, &transText)) hasTrans = true;
         TryFitCardNameText(self, origText, &transText, hasTrans);
-        std::string finalStr = MakeLocalizedText(origText, transText, hasTrans);
+        std::string finalStr = GetStoryTitleChapterSpacingFix(self, MakeLocalizedText(origText, transText, hasTrans));
 
         if (hasTrans || finalStr != origText || HasTextLayoutMarker(finalStr) || isStory || isTalkBubble || isLoveBubble) {
             ApplyTextLayoutMarkers(self, finalStr);
@@ -5586,6 +5804,9 @@ namespace HoshimiLocal::HookMain {
         if (storyHashtagMeasuring) {
             return TMP_Text_SetText_1_Orig(self, sourceText, mtd);
         }
+        if (storyChapterMeasuring) {
+            return TMP_Text_SetText_1_Orig(self, sourceText, mtd);
+        }
         DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         FilterSheetCellLabelOnExit filterSheetCellLabelOnExit{self};
         PhotoHeaderTitleOnExit photoHeaderTitleOnExit{self};
@@ -5611,7 +5832,7 @@ namespace HoshimiLocal::HookMain {
         if (TryMakeVenusRewardButtonText(self, origText, &transText)) hasTrans = true;
         if (TryMakePhotoDevelopingText(self, origText, &transText)) hasTrans = true;
         TryFitCardNameText(self, origText, &transText, hasTrans);
-        std::string finalStr = MakeLocalizedText(origText, transText, hasTrans);
+        std::string finalStr = GetStoryTitleChapterSpacingFix(self, MakeLocalizedText(origText, transText, hasTrans));
 
         if (hasTrans || finalStr != origText || HasTextLayoutMarker(finalStr) || isStory || isTalkBubble || isLoveBubble) {
             ApplyTextLayoutMarkers(self, finalStr);
@@ -5643,6 +5864,9 @@ namespace HoshimiLocal::HookMain {
         if (storyHashtagMeasuring) {
             return TMP_Text_SetText_2_Orig(self, sourceText, syncTextInputBox, mtd);
         }
+        if (storyChapterMeasuring) {
+            return TMP_Text_SetText_2_Orig(self, sourceText, syncTextInputBox, mtd);
+        }
         DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         FilterSheetCellLabelOnExit filterSheetCellLabelOnExit{self};
         PhotoHeaderTitleOnExit photoHeaderTitleOnExit{self};
@@ -5668,7 +5892,7 @@ namespace HoshimiLocal::HookMain {
         if (TryMakeVenusRewardButtonText(self, origText, &transText)) hasTrans = true;
         if (TryMakePhotoDevelopingText(self, origText, &transText)) hasTrans = true;
         TryFitCardNameText(self, origText, &transText, hasTrans);
-        std::string finalStr = MakeLocalizedText(origText, transText, hasTrans);
+        std::string finalStr = GetStoryTitleChapterSpacingFix(self, MakeLocalizedText(origText, transText, hasTrans));
 
 		if (hasTrans || finalStr != origText || HasTextLayoutMarker(finalStr) || isStory || isTalkBubble || isLoveBubble) {
             ApplyTextLayoutMarkers(self, finalStr);
@@ -5778,6 +6002,9 @@ namespace HoshimiLocal::HookMain {
         if (storyHashtagMeasuring) {
             return UIText_set_text_Orig(self, value);
         }
+        if (storyChapterMeasuring) {
+            return UIText_set_text_Orig(self, value);
+        }
         if (!value) {
             return UIText_set_text_Orig(self, value);
         }
@@ -5822,6 +6049,10 @@ namespace HoshimiLocal::HookMain {
             TMP_Text_SetCharArray_Orig(self, charArray, start, count, mtd);
             return;
         }
+        if (storyChapterMeasuring) {
+            TMP_Text_SetCharArray_Orig(self, charArray, start, count, mtd);
+            return;
+        }
         DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         FilterSheetCellLabelOnExit filterSheetCellLabelOnExit{self};
         PhotoHeaderTitleOnExit photoHeaderTitleOnExit{self};
@@ -5855,7 +6086,7 @@ namespace HoshimiLocal::HookMain {
                     if (TryMakeVenusRewardButtonText(self, origText, &transText)) hasTrans = true;
                     if (TryMakePhotoDevelopingText(self, origText, &transText)) hasTrans = true;
                     TryFitCardNameText(self, origText, &transText, hasTrans);
-                    std::string finalStr = MakeLocalizedText(origText, transText, hasTrans);
+                    std::string finalStr = GetStoryTitleChapterSpacingFix(self, MakeLocalizedText(origText, transText, hasTrans));
 
                     if (hasTrans || finalStr != origText || HasTextLayoutMarker(finalStr) || isStory || isTalkBubble || isLoveBubble) {
                         ApplyTextLayoutMarkers(self, finalStr);
