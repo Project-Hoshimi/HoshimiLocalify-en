@@ -4606,6 +4606,12 @@ namespace HoshimiLocal::HookMain {
             stripped.compare(stripped.size() - strlen(kLockLabelSuffix), strlen(kLockLabelSuffix), kLockLabelSuffix) != 0) {
             return;
         }
+
+        // Setting rect sizes can trigger layout / TMP dimension changes, so keep it non-reentrant.
+        static thread_local bool busy = false;
+        if (busy) return;
+        ScopedThreadFlag busyGuard(busy);
+
         // The card story grid root sits deeper than GetUnityComponentPath's default
         // depth, so re-walk the parents with a larger depth to see the
         // CardStoryListCellThumbnail ancestor (same pattern as the filter-sheet /
