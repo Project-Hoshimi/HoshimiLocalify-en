@@ -6240,6 +6240,8 @@ namespace HoshimiLocal::HookMain {
         DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         FilterSheetCellLabelOnExit filterSheetCellLabelOnExit{self};
         PhotoHeaderTitleOnExit photoHeaderTitleOnExit{self};
+        bool origTextDecoded = false;
+        std::string origText;
         if (charArray && start >= 0 && count > 0) {
             // IL2CPP char[] elements are uint16_t (UTF-16)
             auto arr = reinterpret_cast<UnityResolve::UnityType::Array<uint16_t>*>(charArray);
@@ -6252,7 +6254,8 @@ namespace HoshimiLocal::HookMain {
                     const std::u16string u16(
                         reinterpret_cast<const char16_t*>(rawData + static_cast<uintptr_t>(start) * sizeof(char16_t)),
                         static_cast<size_t>(count));
-                    const std::string origText = Misc::ToUTF8(u16);
+                    origText = Misc::ToUTF8(u16);
+                    origTextDecoded = true;
                     ProbeTextComponent(self, origText);
                     std::string phoneSubtitleText;
                     if (TryMakePhoneSubtitleTimerText(self, origText, &phoneSubtitleText)) {
@@ -6300,7 +6303,9 @@ namespace HoshimiLocal::HookMain {
             }
             // Passthrough set of the label: fit with the original text so a
             // reused title never keeps the previous title's shrink/wrap.
-            FitStoryEpisodeTitle(self, std::string());
+            if (origTextDecoded) {
+                FitStoryEpisodeTitle(self, origText);
+            }
         }
         TMP_Text_SetCharArray_Orig(self, charArray, start, count, mtd);
     }
