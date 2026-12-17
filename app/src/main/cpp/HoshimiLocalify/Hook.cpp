@@ -4656,7 +4656,7 @@ namespace HoshimiLocal::HookMain {
     // width minus 32 (224 for the 256-wide pill) and let TMP auto-size it between
     // 40 and 18. Alignment stays MidlineCenter (4098), word wrap off. Not gated
     // on PromotionScreen: other screens may reuse the prefab.
-    void FitPromotionCharacterName(void* textComponent) {
+    void FitPromotionCharacterName(void* textComponent, const std::string& text) {
         if (!textComponent || !IsNativeObjectAlive(textComponent)) return;
         auto klass = Il2cppUtils::get_class_from_instance(textComponent);
         if (!klass || !klass->name ||
@@ -4670,7 +4670,7 @@ namespace HoshimiLocal::HookMain {
         const auto componentSuffix = path.find(" [component=");
         std::string stripped = path;
         if (componentSuffix != std::string::npos) stripped.erase(componentSuffix);
-        constexpr const char* kPromotionNameSuffix = "ActGameCharacterButton/NameGroup/Name";
+        constexpr const char* kPromotionNameSuffix = "/ActGameCharacterButton/NameGroup/Name";
         if (stripped.size() < strlen(kPromotionNameSuffix) ||
             stripped.compare(stripped.size() - strlen(kPromotionNameSuffix), strlen(kPromotionNameSuffix), kPromotionNameSuffix) != 0) {
             return;
@@ -4682,15 +4682,18 @@ namespace HoshimiLocal::HookMain {
         ScopedThreadFlag busyGuard(busy);
 
         static auto pcf_get_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableAutoSizing");
-        static auto pcf_get_text = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_text");
         if (!pcf_get_enableAutoSizing) return;
 
         ImageDebugVector2 sz{};
         if (!ReadRectTransformVec2(textComponent, true, &sz)) return;
 
         // The parent NameGroup holds the pill (NameBackground) and the label; its
-        // width minus 32 is the target. RectTransform getters only exist as the
-        // *_Injected variants, so read it through ReadRectTransformVec2.
+        // width minus kPromotionParentInset is the target. RectTransform getters only
+        // exist as the *_Injected variants, so read it through ReadRectTransformVec2.
+        // Verify the parent's class first: get_parent could hand back a plain
+        // Transform without a RectTransform, which would read garbage via the
+        // injected getter.
+        constexpr float kPromotionParentInset = 32.0f;
         static auto pcf_get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
         static auto pcf_get_parent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_parent");
         if (!pcf_get_transform || !pcf_get_parent) return;
@@ -4698,12 +4701,14 @@ namespace HoshimiLocal::HookMain {
         if (!tr || !IsNativeObjectAlive(tr)) return;
         void* parentTr = pcf_get_parent->Invoke<void*>(tr);
         if (!parentTr || !IsNativeObjectAlive(parentTr)) return;
+        auto parentKlass = Il2cppUtils::get_class_from_instance(parentTr);
+        if (!parentKlass || !parentKlass->name || strcmp(parentKlass->name, "RectTransform") != 0) return;
         ImageDebugVector2 parentSz{};
-        static auto pcf_getParentSD = reinterpret_cast<void(*)(void*, ImageDebugVector2*, void*)>(
-            Il2cppUtils::GetMethodPointer("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_sizeDelta_Injected", {"UnityEngine.Vector2&"}));
-        if (!pcf_getParentSD) return;
-        pcf_getParentSD(parentTr, &parentSz, nullptr);
-        const float targetWidth = parentSz.x - 32.0f;
+        // ReadRectTransformVec2 calls Component.get_transform on its argument, which
+        // works on a Transform too (Transform is a Component, so get_transform
+        // returns itself), so it is safe for the parent transform as well.
+        if (!ReadRectTransformVec2(parentTr, true, &parentSz)) return;
+        const float targetWidth = parentSz.x - kPromotionParentInset;
         if (targetWidth <= 0.0f) return;
 
         // Already applied (width set and auto-size on) → skip until the game
@@ -4723,16 +4728,17 @@ namespace HoshimiLocal::HookMain {
         pcf_set_sizeDelta->Invoke<void>(tr, UnityResolve::UnityType::Vector2(targetWidth, sz.y));
 
         pcf_set_enableWordWrapping->Invoke<void>(textComponent, false);
-        pcf_set_fontSizeMax->Invoke<void>(textComponent, 40.0f);
-        pcf_set_fontSizeMin->Invoke<void>(textComponent, 18.0f);
+        // fontSizeMax is hardcoded because with auto-size on, TMP's font-size
+        // getter returns the shrunk size, not the configured maximum.
+        constexpr float kPromotionFontSizeMax = 40.0f;
+        constexpr float kPromotionFontSizeMin = 18.0f;
+        pcf_set_fontSizeMax->Invoke<void>(textComponent, kPromotionFontSizeMax);
+        pcf_set_fontSizeMin->Invoke<void>(textComponent, kPromotionFontSizeMin);
         pcf_set_enableAutoSizing->Invoke<void>(textComponent, true);
 
         if (Config::debugMasterDbLog) {
-            // Read the label text for the log only; never used for classification.
-            Il2cppString* textStr = pcf_get_text ? pcf_get_text->Invoke<Il2cppString*>(textComponent) : nullptr;
-            const std::string labelText = textStr ? textStr->ToString() : std::string();
             Log::InfoFmt("[PromotionNameFit] path=%s text=%.40s w=%.1f->%.1f",
-                         path.c_str(), labelText.c_str(), sz.x, targetWidth);
+                         path.c_str(), text.c_str(), sz.x, targetWidth);
         }
     }
 
@@ -4741,7 +4747,7 @@ namespace HoshimiLocal::HookMain {
         TryApplyLiveHudGeometry(textComponent, text);
         FitStoryHashtagRow(textComponent, text);
         FitCardStoryLockLabel(textComponent, text);
-        FitPromotionCharacterName(textComponent);
+        FitPromotionCharacterName(textComponent, text);
         FitStoryChapterRow(textComponent, text);
         FitOrientationSelectorLabel(textComponent, text);
         FitCallHistorySheetTitle(textComponent, text);
