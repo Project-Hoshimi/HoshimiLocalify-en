@@ -4649,11 +4649,99 @@ namespace HoshimiLocal::HookMain {
         }
     }
 
+    // Issue #36: Work "Promotion" screen idol name labels. The TMP label
+    // (ActGameCharacterButton/NameGroup/Name) is 160x40 (font size 40, auto-size
+    // off, wrap off) and overflows its NameBackground pill: NameGroup is 256x56
+    // and long names need up to ~380 px at font 40. Widen the label to the parent
+    // width minus 32 (224 for the 256-wide pill) and let TMP auto-size it between
+    // 40 and 18. Alignment stays MidlineCenter (4098), word wrap off. Not gated
+    // on PromotionScreen: other screens may reuse the prefab.
+    void FitPromotionCharacterName(void* textComponent) {
+        if (!textComponent || !IsNativeObjectAlive(textComponent)) return;
+        auto klass = Il2cppUtils::get_class_from_instance(textComponent);
+        if (!klass || !klass->name ||
+            (strcmp(klass->name, "SolisText") != 0 && strcmp(klass->name, "TextMeshProUGUI") != 0)) return;
+
+        // Classify by the CURRENT path on every call: components are pooled, so a
+        // stale pointer may belong to a different screen now (same rule as the
+        // other fits). No caching by pointer.
+        const std::string path = GetUnityComponentPath(textComponent);
+        // Strip the " [component=...]" suffix GetUnityComponentPath appends.
+        const auto componentSuffix = path.find(" [component=");
+        std::string stripped = path;
+        if (componentSuffix != std::string::npos) stripped.erase(componentSuffix);
+        constexpr const char* kPromotionNameSuffix = "ActGameCharacterButton/NameGroup/Name";
+        if (stripped.size() < strlen(kPromotionNameSuffix) ||
+            stripped.compare(stripped.size() - strlen(kPromotionNameSuffix), strlen(kPromotionNameSuffix), kPromotionNameSuffix) != 0) {
+            return;
+        }
+
+        // Setting rect sizes can trigger layout / TMP dimension changes, so keep it non-reentrant.
+        static thread_local bool busy = false;
+        if (busy) return;
+        ScopedThreadFlag busyGuard(busy);
+
+        static auto pcf_get_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableAutoSizing");
+        static auto pcf_get_text = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_text");
+        if (!pcf_get_enableAutoSizing) return;
+
+        ImageDebugVector2 sz{};
+        if (!ReadRectTransformVec2(textComponent, true, &sz)) return;
+
+        // The parent NameGroup holds the pill (NameBackground) and the label; its
+        // width minus 32 is the target. RectTransform getters only exist as the
+        // *_Injected variants, so read it through ReadRectTransformVec2.
+        static auto pcf_get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
+        static auto pcf_get_parent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_parent");
+        if (!pcf_get_transform || !pcf_get_parent) return;
+        void* tr = pcf_get_transform->Invoke<void*>(textComponent);
+        if (!tr || !IsNativeObjectAlive(tr)) return;
+        void* parentTr = pcf_get_parent->Invoke<void*>(tr);
+        if (!parentTr || !IsNativeObjectAlive(parentTr)) return;
+        ImageDebugVector2 parentSz{};
+        static auto pcf_getParentSD = reinterpret_cast<void(*)(void*, ImageDebugVector2*, void*)>(
+            Il2cppUtils::GetMethodPointer("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_sizeDelta_Injected", {"UnityEngine.Vector2&"}));
+        if (!pcf_getParentSD) return;
+        pcf_getParentSD(parentTr, &parentSz, nullptr);
+        const float targetWidth = parentSz.x - 32.0f;
+        if (targetWidth <= 0.0f) return;
+
+        // Already applied (width set and auto-size on) → skip until the game
+        // resets one of them, then re-apply (same rule as FitWorkCardName).
+        if (std::fabs(sz.x - targetWidth) < 0.5f && pcf_get_enableAutoSizing->Invoke<bool>(textComponent)) return;
+
+        static auto pcf_set_sizeDelta = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_sizeDelta", {"UnityEngine.Vector2"});
+        static auto pcf_set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+        static auto pcf_set_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMax", {"System.Single"});
+        static auto pcf_set_fontSizeMin = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMin", {"System.Single"});
+        static auto pcf_set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
+        if (!pcf_set_sizeDelta || !pcf_set_enableWordWrapping || !pcf_set_fontSizeMax ||
+            !pcf_set_fontSizeMin || !pcf_set_enableAutoSizing) return;
+
+        // Anchored position stays unchanged: anchors and pivot are centred, so
+        // widening around the pivot keeps the label centred in the pill.
+        pcf_set_sizeDelta->Invoke<void>(tr, UnityResolve::UnityType::Vector2(targetWidth, sz.y));
+
+        pcf_set_enableWordWrapping->Invoke<void>(textComponent, false);
+        pcf_set_fontSizeMax->Invoke<void>(textComponent, 40.0f);
+        pcf_set_fontSizeMin->Invoke<void>(textComponent, 18.0f);
+        pcf_set_enableAutoSizing->Invoke<void>(textComponent, true);
+
+        if (Config::debugMasterDbLog) {
+            // Read the label text for the log only; never used for classification.
+            Il2cppString* textStr = pcf_get_text ? pcf_get_text->Invoke<Il2cppString*>(textComponent) : nullptr;
+            const std::string labelText = textStr ? textStr->ToString() : std::string();
+            Log::InfoFmt("[PromotionNameFit] path=%s text=%.40s w=%.1f->%.1f",
+                         path.c_str(), labelText.c_str(), sz.x, targetWidth);
+        }
+    }
+
     void ProbeTextComponent(void* textComponent, const std::string& text) {
         ProbeScreenRoot(textComponent);
         TryApplyLiveHudGeometry(textComponent, text);
         FitStoryHashtagRow(textComponent, text);
         FitCardStoryLockLabel(textComponent, text);
+        FitPromotionCharacterName(textComponent);
         FitStoryChapterRow(textComponent, text);
         FitOrientationSelectorLabel(textComponent, text);
         FitCallHistorySheetTitle(textComponent, text);
