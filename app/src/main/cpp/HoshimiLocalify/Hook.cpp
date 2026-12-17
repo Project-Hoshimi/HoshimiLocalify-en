@@ -4044,12 +4044,18 @@ namespace HoshimiLocal::HookMain {
         busy = false;
     }
 
+    // Set while FitStoryHashtagRow measures/restores the hashtag font sizes;
+    // GetPreferredValues re-enters the TMP text hooks (see TMP_Text_PopulateTextBackingArray),
+    // which must pass straight through to the originals while it is set.
+    static thread_local bool storyHashtagMeasuring = false;
+
     // Story episode selector: each card lists the episode's characters as a row of
     // "#Name" hashtags under CharacterNames (a horizontal layout). The English
     // hashtags are wider than the card and run into the next card (#39). Whenever
     // one of them is set, rescale the whole row from the cached design font sizes
     // so the sum of preferred widths fits the available width.
     void FitStoryHashtagRow(void* textComponent, const std::string& text) {
+        if (storyHashtagMeasuring) return;
         if (!textComponent || !IsNativeObjectAlive(textComponent)) return;
         auto klass = Il2cppUtils::get_class_from_instance(textComponent);
         if (!klass || !klass->name || strcmp(klass->name, "SolisText") != 0) return;
@@ -4063,6 +4069,7 @@ namespace HoshimiLocal::HookMain {
         static thread_local bool busy = false;
         if (busy) return;
         ScopedThreadFlag busyGuard(busy);
+        ScopedThreadFlag measureGuard(storyHashtagMeasuring);
 
         static auto sh_get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
         static auto sh_get_parent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_parent");
@@ -4124,12 +4131,12 @@ namespace HoshimiLocal::HookMain {
         comps.reserve(n);
         for (void* childTr : children) {
             void* go = sh_get_gameObject->Invoke<void*>(childTr);
-            if (!go || !IsNativeObjectAlive(go)) return;
+            if (!go || !IsNativeObjectAlive(go)) continue;
             void* comp = sh_getComponent->Invoke<void*>(go, sh_get_tmpTextClass->GetType());
-            if (!comp || !IsNativeObjectAlive(comp)) return;
+            if (!comp || !IsNativeObjectAlive(comp)) continue;
             auto& info = sh_info[comp];
             const float current = sh_get_fontSize->Invoke<float>(comp);
-            if (current <= 0.0f) return;
+            if (current <= 0.0f) continue;
             if (!info.seen || std::fabs(current - info.appliedSize) > 0.01f) {
                 // Fresh, or the game reset/reused the label: the current font size
                 // is the design size.
@@ -4141,22 +4148,26 @@ namespace HoshimiLocal::HookMain {
                 // is indeterminate.
                 const std::string childPath = GetUnityComponentPath(comp);
                 if (childPath.find("EpisodeSlideList/") == std::string::npos ||
-                    childPath.find("/CharacterNames/SolisText") == std::string::npos) return;
+                    childPath.find("/CharacterNames/SolisText") == std::string::npos) continue;
             }
-            if (info.designSize <= 0.0f) return;
+            if (info.designSize <= 0.0f) continue;
             comps.push_back(comp);
         }
         if (comps.empty()) return;
 
-        // Sum of preferred widths at the design size: measure each child after
-        // temporarily restoring its design font size (names are set one child at a
-        // time; this makes the last call produce the final result). ProbeTextComponent
-        // runs BEFORE the original setter (see TMP_Text_set_text), so the just-set
-        // child's new text is the passed-in `text`, not what get_text returns yet.
+        // Preferred widths at the design size. Measure first; apply the sizes to
+        // every child only in the final loop, so a row is never left half-restored.
+        // Auto-sizing and word wrapping are off while measuring so GetPreferredValues
+        // reports the raw single-line width (same helpers as FitRewardQualityLabel).
         static auto sh_get_text = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_text");
-        if (!sh_get_text) return;
+        static auto sh_set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
+        static auto sh_set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+        if (sh_set_enableAutoSizing) sh_set_enableAutoSizing->Invoke<void>(textComponent, false);
+        if (sh_set_enableWordWrapping) sh_set_enableWordWrapping->Invoke<void>(textComponent, false);
         std::vector<float> prefs(comps.size(), 0.0f);
         for (size_t i = 0; i < comps.size(); ++i) {
+            if (sh_set_enableAutoSizing) sh_set_enableAutoSizing->Invoke<void>(comps[i], false);
+            if (sh_set_enableWordWrapping) sh_set_enableWordWrapping->Invoke<void>(comps[i], false);
             sh_set_fontSize->Invoke<void>(comps[i], sh_info[comps[i]].designSize);
             Il2cppString* str = nullptr;
             if (comps[i] == textComponent) {
@@ -4164,18 +4175,41 @@ namespace HoshimiLocal::HookMain {
             } else {
                 str = sh_get_text->Invoke<Il2cppString*>(comps[i]);
             }
-            if (!str) return;
-            const auto pref = sh_getPreferredValues->Invoke<UnityResolve::UnityType::Vector2>(comps[i], str);
-            if (pref.x < 0.0f) return;
-            prefs[i] = pref.x;
+            if (str) {
+                const auto pref = sh_getPreferredValues->Invoke<UnityResolve::UnityType::Vector2>(comps[i], str);
+                if (pref.x >= 0.0f) prefs[i] = pref.x;
+            }
+            // A null string or a negative width counts as width 0; the child is
+            // still sized, and the row is never abandoned half-restored.
         }
         float prefSum = 0.0f;
         for (float p : prefs) prefSum += p;
 
+        // Fixed cost from the row's HorizontalLayoutGroup: spacing between the
+        // children and left/right padding do not scale with the font size.
+        static auto sh_get_spacing = Il2cppUtils::GetMethod("UnityEngine.UI.dll", "UnityEngine", "HorizontalLayoutGroup", "get_spacing");
+        static auto sh_get_padding = Il2cppUtils::GetMethod("UnityEngine.UI.dll", "UnityEngine", "LayoutGroup", "get_padding");
+        static auto sh_get_rectOffset_left = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectOffset", "get_left");
+        static auto sh_get_rectOffset_right = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectOffset", "get_right");
+        float spacing = 0.0f;
+        if (sh_get_spacing) spacing = sh_get_spacing->Invoke<float>(rowTr);
+        int padL = 0;
+        int padR = 0;
+        if (sh_get_padding) {
+            if (const auto pad = sh_get_padding->Invoke<void*>(rowTr)) {
+                if (sh_get_rectOffset_left) padL = sh_get_rectOffset_left->Invoke<int>(pad);
+                if (sh_get_rectOffset_right) padR = sh_get_rectOffset_right->Invoke<int>(pad);
+            }
+        }
+        const float gapSum = spacing * static_cast<float>(n - 1) + static_cast<float>(padL + padR);
+
         // One uniform scale for the whole row; floor at 60% of the design size.
+        // required = prefSum + spacing*(n-1) + padL + padR; the fixed cost does not
+        // scale, so scale = (avail - gapSum) / prefSum when the row overflows.
         float scale = 1.0f;
-        if (prefSum > avail && prefSum > 0.0f) {
-            scale = avail / prefSum;
+        if (prefSum > 0.0f && prefSum + gapSum > avail) {
+            const float denom = prefSum;
+            scale = (avail - gapSum) / denom;
             const float floorScale = 0.6f;
             if (scale < floorScale) scale = floorScale;
         }
@@ -4186,9 +4220,10 @@ namespace HoshimiLocal::HookMain {
         }
 
         static int storyHashtagFitLogCount = 0;
-        if (std::fabs(scale - 1.0f) > 0.01f || storyHashtagFitLogCount == 0) {
-            Log::InfoFmt("[StoryHashtagFit] n=%d sum=%.1f row=%.1f parent=%.1f avail=%.1f scale=%.3f",
-                         n, prefSum, rowWidth, parentWidth, avail, scale);
+        if (storyHashtagFitLogCount < 40 &&
+            (std::fabs(scale - 1.0f) > 0.01f || storyHashtagFitLogCount == 0)) {
+            Log::InfoFmt("[StoryHashtagFit] n=%d sum=%.1f row=%.1f parent=%.1f avail=%.1f scale=%.3f sp=%.1f",
+                         n, prefSum, rowWidth, parentWidth, avail, scale, spacing);
             ++storyHashtagFitLogCount;
         }
     }
@@ -4807,6 +4842,7 @@ namespace HoshimiLocal::HookMain {
     // re-enters PopulateTextBackingArray; hooks must pass straight through.
     static thread_local bool loveMeasuring = false;
 
+
     void FitLoveMessageBubble(void* textComponent, std::string& text) {
         if (loveMeasuring) return;
         // MoshiKoi (Love) ADV message bubble. The ADV script ships hard line
@@ -5423,7 +5459,7 @@ namespace HoshimiLocal::HookMain {
         DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         FilterSheetCellLabelOnExit filterSheetCellLabelOnExit{self};
         PhotoHeaderTitleOnExit photoHeaderTitleOnExit{self};
-        if (!text || loveMeasuring || filterSheetMeasuringComponent == self) {
+        if (!text || loveMeasuring || storyHashtagMeasuring || filterSheetMeasuringComponent == self) {
             return TMP_Text_PopulateTextBackingArray_Orig(self, text, start, length);
         }
 
@@ -5479,6 +5515,9 @@ namespace HoshimiLocal::HookMain {
     }
 
     DEFINE_HOOK(void, TMP_Text_set_text, (void* self, Il2cppString* value, void* mtd)) {
+        if (storyHashtagMeasuring) {
+            return TMP_Text_set_text_Orig(self, value, mtd);
+        }
         DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         FilterSheetCellLabelOnExit filterSheetCellLabelOnExit{self};
         PhotoHeaderTitleOnExit photoHeaderTitleOnExit{self};
@@ -5533,6 +5572,9 @@ namespace HoshimiLocal::HookMain {
     }
 
     DEFINE_HOOK(void, TMP_Text_SetText_1, (void* self, Il2cppString* sourceText, void* mtd)) {
+        if (storyHashtagMeasuring) {
+            return TMP_Text_SetText_1_Orig(self, sourceText, mtd);
+        }
         DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         FilterSheetCellLabelOnExit filterSheetCellLabelOnExit{self};
         PhotoHeaderTitleOnExit photoHeaderTitleOnExit{self};
@@ -5587,6 +5629,9 @@ namespace HoshimiLocal::HookMain {
     }
 
     DEFINE_HOOK(void, TMP_Text_SetText_2, (void* self, Il2cppString* sourceText, bool syncTextInputBox, void* mtd)) {
+        if (storyHashtagMeasuring) {
+            return TMP_Text_SetText_2_Orig(self, sourceText, syncTextInputBox, mtd);
+        }
         DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         FilterSheetCellLabelOnExit filterSheetCellLabelOnExit{self};
         PhotoHeaderTitleOnExit photoHeaderTitleOnExit{self};
@@ -5719,6 +5764,9 @@ namespace HoshimiLocal::HookMain {
 
     // Legacy UnityEngine.UI.Text hook (non-TMP UI such as gifts/mail)
     DEFINE_HOOK(void, UIText_set_text, (void* self, Il2cppString* value)) {
+        if (storyHashtagMeasuring) {
+            return UIText_set_text_Orig(self, value);
+        }
         if (!value) {
             return UIText_set_text_Orig(self, value);
         }
@@ -5759,6 +5807,10 @@ namespace HoshimiLocal::HookMain {
 
     // TMP_Text.SetCharArray(char[], int, int) — 선물함 설명 문구는 이 경로를 통해 설정합니다.
     DEFINE_HOOK(void, TMP_Text_SetCharArray, (void* self, void* charArray, int start, int count, void* mtd)) {
+        if (storyHashtagMeasuring) {
+            TMP_Text_SetCharArray_Orig(self, charArray, start, count, mtd);
+            return;
+        }
         DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         FilterSheetCellLabelOnExit filterSheetCellLabelOnExit{self};
         PhotoHeaderTitleOnExit photoHeaderTitleOnExit{self};
