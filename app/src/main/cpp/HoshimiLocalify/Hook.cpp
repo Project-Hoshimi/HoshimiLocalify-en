@@ -4048,8 +4048,8 @@ namespace HoshimiLocal::HookMain {
     // "#Name" hashtags under CharacterNames (a horizontal layout). The English
     // hashtags are wider than the card and run into the next card (#39). Whenever
     // one of them is set, rescale the whole row from the cached design font sizes
-    // so the sum of preferred widths fits the CharacterNames rect width.
-    void FitStoryHashtagRow(void* textComponent) {
+    // so the sum of preferred widths fits the available width.
+    void FitStoryHashtagRow(void* textComponent, const std::string& text) {
         if (!textComponent || !IsNativeObjectAlive(textComponent)) return;
         auto klass = Il2cppUtils::get_class_from_instance(textComponent);
         if (!klass || !klass->name || strcmp(klass->name, "SolisText") != 0) return;
@@ -4075,12 +4075,11 @@ namespace HoshimiLocal::HookMain {
         static auto sh_get_fontSize = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSize");
         static auto sh_set_fontSize = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSize", {"System.Single"});
         static auto sh_getPreferredValues = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "GetPreferredValues", {"System.String"});
-        static auto sh_get_text = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_text");
         static auto sh_get_tmpTextClass = Il2cppUtils::GetClass("Unity.TextMeshPro.dll", "TMPro", "TMP_Text");
         if (!sh_get_transform || !sh_get_parent || !sh_get_childCount || !sh_GetChild ||
             !sh_getComponent || !sh_get_gameObject || !sh_get_activeSelf || !sh_get_rect ||
             !sh_get_fontSize || !sh_set_fontSize || !sh_getPreferredValues ||
-            !sh_get_text || !sh_get_tmpTextClass) return;
+            !sh_get_tmpTextClass) return;
 
         // The row is the parent CharacterNames transform of this hashtag.
         void* tr = sh_get_transform->Invoke<void*>(textComponent);
@@ -4088,6 +4087,14 @@ namespace HoshimiLocal::HookMain {
         void* rowTr = sh_get_parent->Invoke<void*>(tr);
         if (!rowTr || !IsNativeObjectAlive(rowTr)) return;
         if (GetUnityObjectName(rowTr) != "CharacterNames") return;
+        // CharacterNames may carry a ContentSizeFitter, so its own rect width can
+        // grow with its content; cap it by the parent ("Content") width.
+        float avail = rowTr;
+        void* parentTr = sh_get_parent->Invoke<void*>(rowTr);
+        if (parentTr && IsNativeObjectAlive(parentTr)) {
+            const float parentWidth = sh_get_rect->Invoke<UnityResolve::UnityType::Rect>(parentTr).fWidth;
+            if (parentWidth > 1.0f) avail = parentTr;
+        }
 
         // Collect the active hashtag children of the row, in hierarchy order.
         std::vector<void*> children;
@@ -4109,60 +4116,61 @@ namespace HoshimiLocal::HookMain {
         // available, so spacing is approximated as 0 -- the shrink factor absorbs
         // the leftover slack before the floor kicks in).
         const auto rowRect = sh_get_rect->Invoke<UnityResolve::UnityType::Rect>(rowTr);
-        const float avail = rowRect.fWidth;
+        const auto availRect = sh_get_rect->Invoke<UnityResolve::UnityType::Rect>(avail);
+        const float avail = std::min(rowRect.fWidth, availRect.fWidth);
         if (avail <= 1.0f) return;
 
-        // Design size per child: captured on first sight and RE-validated by path on
-        // every call (cells are pooled: a pointer reused by another screen must not
-        // inherit a stale shrunk size). An unset pointer is (re)classified from its
-        // current font size; a pointer already classified as a hashtag keeps its
-        // cached design size.
-        struct HashtagInfo { bool seen = false; float designSize = 0.0f; };
+        // Per-child design font size. The current fontSize is validated against the
+        // recorded applied size: a mismatch (or no record) means the game reset the
+        // label or reused the pooled cell, so the current size IS the design size.
+        // Otherwise keep the cached design size -- never re-shrink on later passes.
+        struct HashtagInfo { bool seen = false; float designSize = 0.0f; float appliedSize = 0.0f; };
         static std::unordered_map<void*, HashtagInfo> sh_info{};
-        static const void* sh_ownerRow = nullptr;
         const int n = static_cast<int>(children.size());
         std::vector<void*> comps;
         comps.reserve(n);
-        float sum = 0.0f;
         for (void* childTr : children) {
             void* go = sh_get_gameObject->Invoke<void*>(childTr);
             if (!go || !IsNativeObjectAlive(go)) return;
             void* comp = sh_getComponent->Invoke<void*>(go, sh_get_tmpTextClass->GetType());
             if (!comp || !IsNativeObjectAlive(comp)) return;
             auto& info = sh_info[comp];
-            const bool isCurrent = (comp == textComponent);
-            if (isCurrent || sh_ownerRow != rowTr) {
-                // Fresh for this row (or this very child was just set): classify from
-                // the CURRENT font size -- the design size of a pooled child.
-                const float raw = sh_get_fontSize->Invoke<float>(comp);
-                if (raw <= 0.0f) return;
+            const float current = sh_get_fontSize->Invoke<float>(comp);
+            if (current <= 0.0f) return;
+            if (!info.seen || std::fabs(current - info.appliedSize) > 0.01f) {
+                // Fresh, or the game reset/reused the label: the current font size
+                // is the design size.
                 info.seen = true;
-                info.designSize = raw;
-            } else if (!info.seen) {
-                // Not this child and not yet classified: only classify from a
-                // path-verified hashtag, else the row state is indeterminate.
+                info.designSize = current;
+            } else if (comp != textComponent) {
+                // A cached child that is not the one being set: only classify it as
+                // a hashtag when its current path verifies it, else the row state
+                // is indeterminate.
                 const std::string childPath = GetUnityComponentPath(comp);
                 if (childPath.find("EpisodeSlideList/") == std::string::npos ||
                     childPath.find("/CharacterNames/SolisText") == std::string::npos) return;
-                const float raw = sh_get_fontSize->Invoke<float>(comp);
-                if (raw <= 0.0f) return;
-                info.seen = true;
-                info.designSize = raw;
             }
             if (info.designSize <= 0.0f) return;
-            sh_ownerRow = rowTr;
             comps.push_back(comp);
-            sum += info.designSize;
         }
         if (comps.empty()) return;
 
         // Sum of preferred widths at the design size: measure each child after
         // temporarily restoring its design font size (names are set one child at a
-        // time; this makes the last call produce the final result).
+        // time; this makes the last call produce the final result). ProbeTextComponent
+        // runs BEFORE the original setter (see TMP_Text_set_text), so the just-set
+        // child's new text is the passed-in `text`, not what get_text returns yet.
+        static auto sh_get_text = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_text");
+        if (!sh_get_text) return;
         std::vector<float> prefs(comps.size(), 0.0f);
         for (size_t i = 0; i < comps.size(); ++i) {
             sh_set_fontSize->Invoke<void>(comps[i], sh_info[comps[i]].designSize);
-            auto* str = sh_get_text->Invoke<Il2cppString*>(comps[i]);
+            Il2cppString* str = nullptr;
+            if (comps[i] == textComponent) {
+                str = Il2cppString::New(text);
+            } else {
+                str = sh_get_text->Invoke<Il2cppString*>(comps[i]);
+            }
             if (!str) return;
             const auto pref = sh_getPreferredValues->Invoke<UnityResolve::UnityType::Vector2>(comps[i], str);
             if (pref.x < 0.0f) return;
@@ -4179,13 +4187,15 @@ namespace HoshimiLocal::HookMain {
             if (scale < floorScale) scale = floorScale;
         }
         for (size_t i = 0; i < comps.size(); ++i) {
-            sh_set_fontSize->Invoke<void>(comps[i], sh_info[comps[i]].designSize * scale);
+            const float applied = sh_info[comps[i]].designSize * scale;
+            sh_set_fontSize->Invoke<void>(comps[i], applied);
+            sh_info[comps[i]].appliedSize = applied;
         }
 
         static int storyHashtagFitLogCount = 0;
         if (std::fabs(scale - 1.0f) > 0.01f || storyHashtagFitLogCount == 0) {
-            Log::InfoFmt("[StoryHashtagFit] n=%d sum=%.1f avail=%.1f scale=%.3f",
-                         n, prefSum, avail, scale);
+            Log::InfoFmt("[StoryHashtagFit] n=%d sum=%.1f row=%.1f parent=%.1f avail=%.1f scale=%.3f",
+                         n, prefSum, rowRect.fWidth, availRect.fWidth, avail, scale);
             ++storyHashtagFitLogCount;
         }
     }
@@ -4193,7 +4203,7 @@ namespace HoshimiLocal::HookMain {
     void ProbeTextComponent(void* textComponent, const std::string& text) {
         ProbeScreenRoot(textComponent);
         TryApplyLiveHudGeometry(textComponent, text);
-        FitStoryHashtagRow(textComponent);
+        FitStoryHashtagRow(textComponent, text);
         FitOrientationSelectorLabel(textComponent, text);
         FitCallHistorySheetTitle(textComponent, text);
         FitOfficePointLabel(textComponent);
