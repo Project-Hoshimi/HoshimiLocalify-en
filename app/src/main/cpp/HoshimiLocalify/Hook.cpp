@@ -4317,20 +4317,27 @@ namespace HoshimiLocal::HookMain {
         else nameComp = textComponent;
         if (!numberComp || !nameComp) return;
 
-        // Effective texts: the incoming text for whichever label is being set,
-        // otherwise the component's current text.
-        Il2cppString* numberStr = (numberComp == textComponent)
-            ? Il2cppString::New(text)
-            : scr_get_text->Invoke<Il2cppString*>(numberComp);
-        Il2cppString* nameStr = (nameComp == textComponent)
-            ? Il2cppString::New(text)
-            : scr_get_text->Invoke<Il2cppString*>(nameComp);
-        const std::string numberText = numberStr ? numberStr->ToString() : std::string();
-        const std::string nameText = nameStr ? nameStr->ToString() : std::string();
+        // Texts: the incoming text for whichever label is being set. The number's
+        // current text is NEVER read via get_text (the game sets it through a path
+        // that doesn't update m_text, so get_text returns a stale string); the name
+        // is a normal set_text label, so its current text may be read.
+        Il2cppString* numberStr = nullptr;
+        Il2cppString* nameStr = nullptr;
+        std::string numberText;
+        std::string nameText;
+        if (isNumber) {
+            numberStr = Il2cppString::New(text);
+            numberText = text;
+            nameStr = scr_get_text->Invoke<Il2cppString*>(nameComp);
+            nameText = nameStr ? nameStr->ToString() : std::string();
+        } else {
+            nameStr = Il2cppString::New(text);
+            nameText = text;
+        }
 
         // Design font size of the number. Cache both the design size and the last
         // applied size so we can tell whether the game reset or reused this label.
-        struct ChapterNumberInfo { bool seen = false; float designSize = 0.0f; float appliedSize = 0.0f; };
+        struct ChapterNumberInfo { bool seen = false; float designSize = 0.0f; float appliedSize = 0.0f; float cachedPrefWidth = 0.0f; };
         static std::unordered_map<void*, ChapterNumberInfo> scr_info{};
         auto& info = scr_info[numberComp];
         const float current = scr_get_fontSize->Invoke<float>(numberComp);
@@ -4342,7 +4349,57 @@ namespace HoshimiLocal::HookMain {
         }
         if (info.designSize <= 0.0f) return;
 
-        // Empty name (main story list): restore the design size, never shrink.
+        // While the NAME is being set, never touch the number's text buffer: use the
+        // cached preferred width measured at the last number set.
+        if (!isNumber) {
+            if (nameText.empty()) {
+                if (std::fabs(current - info.designSize) > 0.01f) {
+                    scr_set_fontSize->Invoke<void>(numberComp, info.designSize);
+                    info.appliedSize = info.designSize;
+                }
+                return;
+            }
+            if (info.cachedPrefWidth <= 0.0f) return;
+
+            // anchoredPosition.x of number and name: the plain RectTransform getters
+            // are unavailable in this build, so read through the *_Injected pointers.
+            ImageDebugVector2 numberAp{}, nameAp{};
+            if (!ReadRectTransformVec2(numberComp, false, &numberAp)) return;
+            if (!ReadRectTransformVec2(nameComp, false, &nameAp)) return;
+            const float avail = nameAp.x - numberAp.x - 12.0f;
+            if (avail <= 0.0f) return;
+
+            const float scale = std::min(1.0f, avail / info.cachedPrefWidth);
+            const float applied = info.designSize * scale;
+            scr_set_fontSize->Invoke<void>(numberComp, applied);
+            info.appliedSize = applied;
+
+            static int storyChapterFitLogCount = 0;
+            if (storyChapterFitLogCount < 40 && std::fabs(scale - 1.0f) > 0.01f) {
+                Log::InfoFmt("[StoryChapterFit] num=%.60s name=%.60s design=%.1f pref=%.1f avail=%.1f scale=%.3f",
+                             numberText.c_str(), nameText.c_str(), info.designSize, info.cachedPrefWidth, avail, scale);
+                ++storyChapterFitLogCount;
+            }
+            return;
+        }
+
+        // While the NUMBER is being set: measure the incoming text (the original
+        // setter runs afterwards and refills the buffer with that same text).
+        if (numberText.empty()) {
+            info.cachedPrefWidth = 0.0f;
+            return;
+        }
+
+        // Preferred width of the number's incoming text at the design size.
+        // Auto-sizing and word wrapping are off while measuring so
+        // GetPreferredValues reports the raw single-line width.
+        if (scr_set_enableAutoSizing) scr_set_enableAutoSizing->Invoke<void>(numberComp, false);
+        if (scr_set_enableWordWrapping) scr_set_enableWordWrapping->Invoke<void>(numberComp, false);
+        scr_set_fontSize->Invoke<void>(numberComp, info.designSize);
+        const auto pref = scr_getPreferredValues->Invoke<UnityResolve::UnityType::Vector2>(numberComp, numberStr);
+        if (pref.x <= 0.0f) return;
+        info.cachedPrefWidth = pref.x;
+
         if (nameText.empty()) {
             if (std::fabs(current - info.designSize) > 0.01f) {
                 scr_set_fontSize->Invoke<void>(numberComp, info.designSize);
@@ -4357,16 +4414,7 @@ namespace HoshimiLocal::HookMain {
         if (!ReadRectTransformVec2(numberComp, false, &numberAp)) return;
         if (!ReadRectTransformVec2(nameComp, false, &nameAp)) return;
         const float avail = nameAp.x - numberAp.x - 12.0f;
-        if (numberText.empty() || avail <= 0.0f) return;
-
-        // Preferred width of the number's effective text at the design size.
-        // Auto-sizing and word wrapping are off while measuring so
-        // GetPreferredValues reports the raw single-line width.
-        if (scr_set_enableAutoSizing) scr_set_enableAutoSizing->Invoke<void>(numberComp, false);
-        if (scr_set_enableWordWrapping) scr_set_enableWordWrapping->Invoke<void>(numberComp, false);
-        scr_set_fontSize->Invoke<void>(numberComp, info.designSize);
-        const auto pref = scr_getPreferredValues->Invoke<UnityResolve::UnityType::Vector2>(numberComp, numberStr);
-        if (pref.x <= 0.0f) return;
+        if (avail <= 0.0f) return;
 
         float scale = std::min(1.0f, avail / pref.x);
         const float applied = info.designSize * scale;
