@@ -5968,10 +5968,11 @@ namespace HoshimiLocal::HookMain {
         if (TryMakeVenusRewardButtonText(self, origText, &transText)) hasTrans = true;
         if (TryMakePhotoDevelopingText(self, origText, &transText)) hasTrans = true;
         TryFitCardNameText(self, origText, &transText, hasTrans);
+        std::string finalStr = MakeLocalizedText(origText, transText, hasTrans);
 
-        if (hasTrans) {
+        if (hasTrans || finalStr != origText) {
             EnableLegacyTextAutoFit(self);
-            const auto newText = UnityResolve::UnityType::String::New(transText);
+            const auto newText = UnityResolve::UnityType::String::New(finalStr);
             return UIText_set_text_Orig(self, newText);
         }
         // Episode detail sheet may use legacy Text: same path gate as TMP.
