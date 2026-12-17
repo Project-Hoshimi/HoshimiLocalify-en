@@ -4089,12 +4089,14 @@ namespace HoshimiLocal::HookMain {
         if (GetUnityObjectName(rowTr) != "CharacterNames") return;
         // CharacterNames may carry a ContentSizeFitter, so its own rect width can
         // grow with its content; cap it by the parent ("Content") width.
-        float avail = rowTr;
+        const float rowWidth = sh_get_rect->Invoke<UnityResolve::UnityType::Rect>(rowTr).fWidth;
         void* parentTr = sh_get_parent->Invoke<void*>(rowTr);
+        float parentWidth = 0.0f;
         if (parentTr && IsNativeObjectAlive(parentTr)) {
-            const float parentWidth = sh_get_rect->Invoke<UnityResolve::UnityType::Rect>(parentTr).fWidth;
-            if (parentWidth > 1.0f) avail = parentTr;
+            parentWidth = sh_get_rect->Invoke<UnityResolve::UnityType::Rect>(parentTr).fWidth;
         }
+        const float avail = (parentWidth > 1.0f) ? std::min(rowWidth, parentWidth) : rowWidth;
+        if (avail <= 1.0f) return;
 
         // Collect the active hashtag children of the row, in hierarchy order.
         std::vector<void*> children;
@@ -4110,15 +4112,6 @@ namespace HoshimiLocal::HookMain {
             children.push_back(childTr);
         }
         if (children.empty()) return;
-
-        // Available width: the CharacterNames rect itself (its width IS the card's
-        // content area this row sits in; no HorizontalLayoutGroup spacing getter is
-        // available, so spacing is approximated as 0 -- the shrink factor absorbs
-        // the leftover slack before the floor kicks in).
-        const auto rowRect = sh_get_rect->Invoke<UnityResolve::UnityType::Rect>(rowTr);
-        const auto availRect = sh_get_rect->Invoke<UnityResolve::UnityType::Rect>(avail);
-        const float avail = std::min(rowRect.fWidth, availRect.fWidth);
-        if (avail <= 1.0f) return;
 
         // Per-child design font size. The current fontSize is validated against the
         // recorded applied size: a mismatch (or no record) means the game reset the
@@ -4195,7 +4188,7 @@ namespace HoshimiLocal::HookMain {
         static int storyHashtagFitLogCount = 0;
         if (std::fabs(scale - 1.0f) > 0.01f || storyHashtagFitLogCount == 0) {
             Log::InfoFmt("[StoryHashtagFit] n=%d sum=%.1f row=%.1f parent=%.1f avail=%.1f scale=%.3f",
-                         n, prefSum, rowRect.fWidth, availRect.fWidth, avail, scale);
+                         n, prefSum, rowWidth, parentWidth, avail, scale);
             ++storyHashtagFitLogCount;
         }
     }
