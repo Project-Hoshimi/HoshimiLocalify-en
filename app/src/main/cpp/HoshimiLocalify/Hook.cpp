@@ -4305,13 +4305,10 @@ namespace HoshimiLocal::HookMain {
             if (!go || !IsNativeObjectAlive(go)) continue;
             const std::string goName = GetUnityObjectName(go);
             if (goName != "StoryChapterNumber" && goName != "StoryChapterName") continue;
-            void* comp = nullptr;
-            if (goName == "StoryChapterName") {
-                // GetComponent may be missing in this build; fall back to TMP class.
-                static auto scr_getComponent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "GameObject", "GetComponent", {"System.Type"});
-                if (scr_getComponent) comp = scr_getComponent->Invoke<void*>(go, scr_get_tmpTextClass->GetType());
-            }
-            if (comp && !IsNativeObjectAlive(comp)) comp = nullptr;
+            static auto scr_getComponent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "GameObject", "GetComponent", {"System.Type"});
+            if (!scr_getComponent) continue;
+            void* comp = scr_getComponent->Invoke<void*>(go, scr_get_tmpTextClass->GetType());
+            if (!comp || !IsNativeObjectAlive(comp)) continue;
             if (goName == "StoryChapterNumber") numberComp = comp;
             else nameComp = comp;
         }
@@ -4331,14 +4328,15 @@ namespace HoshimiLocal::HookMain {
         const std::string numberText = numberStr ? numberStr->ToString() : std::string();
         const std::string nameText = nameStr ? nameStr->ToString() : std::string();
 
-        // Design font size of the number, cached the first time it is seen --
-        // before any size change ever applies.
-        struct ChapterNumberInfo { bool seen = false; float designSize = 0.0f; };
+        // Design font size of the number. Cache both the design size and the last
+        // applied size so we can tell whether the game reset or reused this label.
+        struct ChapterNumberInfo { bool seen = false; float designSize = 0.0f; float appliedSize = 0.0f; };
         static std::unordered_map<void*, ChapterNumberInfo> scr_info{};
         auto& info = scr_info[numberComp];
         const float current = scr_get_fontSize->Invoke<float>(numberComp);
         if (current <= 0.0f) return;
-        if (!info.seen) {
+        if (!info.seen || std::fabs(current - info.appliedSize) > 0.01f) {
+            // Fresh, or the game reset/reused the label: current font size IS the design size.
             info.seen = true;
             info.designSize = current;
         }
@@ -4348,6 +4346,7 @@ namespace HoshimiLocal::HookMain {
         if (nameText.empty()) {
             if (std::fabs(current - info.designSize) > 0.01f) {
                 scr_set_fontSize->Invoke<void>(numberComp, info.designSize);
+                info.appliedSize = info.designSize;
             }
             return;
         }
@@ -4372,6 +4371,7 @@ namespace HoshimiLocal::HookMain {
         float scale = std::min(1.0f, avail / pref.x);
         const float applied = info.designSize * scale;
         scr_set_fontSize->Invoke<void>(numberComp, applied);
+        info.appliedSize = applied;
 
         static int storyChapterFitLogCount = 0;
         if (storyChapterFitLogCount < 40 && std::fabs(scale - 1.0f) > 0.01f) {
@@ -4705,21 +4705,19 @@ namespace HoshimiLocal::HookMain {
     // adjusted string, or an empty string when no adjustment applies. Gated by
     // the component path; the caller decides whether the change is forced.
     std::string GetStoryTitleChapterSpacingFix(void* self, const std::string& finalStr) {
-        if (!self || !IsNativeObjectAlive(self) || finalStr.empty()) return std::string();
+        if (!self || !IsNativeObjectAlive(self) || finalStr.empty()) return finalStr;
         const size_t chPos = finalStr.find("Ch. ");
-        if (chPos == std::string::npos || chPos == 0) return std::string();
+        if (chPos == std::string::npos || chPos == 0) return finalStr;
         const char prev = finalStr[chPos - 1];
-        if (prev == ' ') return std::string();
+        if (prev == ' ') return finalStr;
         bool afterIsDigits = false;
         for (size_t i = chPos + 4; i < finalStr.size(); ++i) {
             const char c = finalStr[i];
             if (c >= '0' && c <= '9') afterIsDigits = true;
             else break;
         }
-        if (!afterIsDigits) return std::string();
-        auto klass = Il2cppUtils::get_class_from_instance(self);
-        if (!klass || !klass->name || strcmp(klass->name, "SolisText") != 0) return std::string();
-        if (GetUnityComponentPath(self).find("HeaderImageContainer/StoryInfo/Layout/StoryTitle") == std::string::npos) return std::string();
+        if (!afterIsDigits) return finalStr;
+        if (GetUnityComponentPath(self).find("HeaderImageContainer/StoryInfo/Layout/StoryTitle") == std::string::npos) return finalStr;
         return finalStr.substr(0, chPos) + " " + finalStr.substr(chPos);
     }
 
@@ -5639,7 +5637,7 @@ namespace HoshimiLocal::HookMain {
         DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         FilterSheetCellLabelOnExit filterSheetCellLabelOnExit{self};
         PhotoHeaderTitleOnExit photoHeaderTitleOnExit{self};
-        if (!text || loveMeasuring || storyHashtagMeasuring || filterSheetMeasuringComponent == self) {
+        if (!text || loveMeasuring || storyHashtagMeasuring || storyChapterMeasuring || filterSheetMeasuringComponent == self) {
             return TMP_Text_PopulateTextBackingArray_Orig(self, text, start, length);
         }
 
@@ -5696,6 +5694,9 @@ namespace HoshimiLocal::HookMain {
 
     DEFINE_HOOK(void, TMP_Text_set_text, (void* self, Il2cppString* value, void* mtd)) {
         if (storyHashtagMeasuring) {
+            return TMP_Text_set_text_Orig(self, value, mtd);
+        }
+        if (storyChapterMeasuring) {
             return TMP_Text_set_text_Orig(self, value, mtd);
         }
         DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
@@ -5755,6 +5756,9 @@ namespace HoshimiLocal::HookMain {
         if (storyHashtagMeasuring) {
             return TMP_Text_SetText_1_Orig(self, sourceText, mtd);
         }
+        if (storyChapterMeasuring) {
+            return TMP_Text_SetText_1_Orig(self, sourceText, mtd);
+        }
         DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
         FilterSheetCellLabelOnExit filterSheetCellLabelOnExit{self};
         PhotoHeaderTitleOnExit photoHeaderTitleOnExit{self};
@@ -5810,6 +5814,9 @@ namespace HoshimiLocal::HookMain {
 
     DEFINE_HOOK(void, TMP_Text_SetText_2, (void* self, Il2cppString* sourceText, bool syncTextInputBox, void* mtd)) {
         if (storyHashtagMeasuring) {
+            return TMP_Text_SetText_2_Orig(self, sourceText, syncTextInputBox, mtd);
+        }
+        if (storyChapterMeasuring) {
             return TMP_Text_SetText_2_Orig(self, sourceText, syncTextInputBox, mtd);
         }
         DeckPhotoNameWrapOnExit deckPhotoNameWrapOnExit{self};
@@ -5947,6 +5954,9 @@ namespace HoshimiLocal::HookMain {
         if (storyHashtagMeasuring) {
             return UIText_set_text_Orig(self, value);
         }
+        if (storyChapterMeasuring) {
+            return UIText_set_text_Orig(self, value);
+        }
         if (!value) {
             return UIText_set_text_Orig(self, value);
         }
@@ -5958,11 +5968,10 @@ namespace HoshimiLocal::HookMain {
         if (TryMakeVenusRewardButtonText(self, origText, &transText)) hasTrans = true;
         if (TryMakePhotoDevelopingText(self, origText, &transText)) hasTrans = true;
         TryFitCardNameText(self, origText, &transText, hasTrans);
-        std::string finalStr = GetStoryTitleChapterSpacingFix(self, MakeLocalizedText(origText, transText, hasTrans));
 
-        if (hasTrans || finalStr != origText) {
+        if (hasTrans) {
             EnableLegacyTextAutoFit(self);
-            const auto newText = UnityResolve::UnityType::String::New(finalStr);
+            const auto newText = UnityResolve::UnityType::String::New(transText);
             return UIText_set_text_Orig(self, newText);
         }
         // Episode detail sheet may use legacy Text: same path gate as TMP.
@@ -5988,6 +5997,10 @@ namespace HoshimiLocal::HookMain {
     // TMP_Text.SetCharArray(char[], int, int) — 선물함 설명 문구는 이 경로를 통해 설정합니다.
     DEFINE_HOOK(void, TMP_Text_SetCharArray, (void* self, void* charArray, int start, int count, void* mtd)) {
         if (storyHashtagMeasuring) {
+            TMP_Text_SetCharArray_Orig(self, charArray, start, count, mtd);
+            return;
+        }
+        if (storyChapterMeasuring) {
             TMP_Text_SetCharArray_Orig(self, charArray, start, count, mtd);
             return;
         }
