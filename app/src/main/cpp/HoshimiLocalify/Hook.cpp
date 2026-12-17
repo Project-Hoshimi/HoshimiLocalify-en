@@ -4583,10 +4583,71 @@ namespace HoshimiLocal::HookMain {
         return out;
     }
 
+    // Issue #37: card story grid "Locked" / "Not Owned" overlay labels. The 150x50
+    // label (font size 48, no auto-sizing, no wrapping) overflows its 180x180 tile:
+    // the preferred widths at 48 are 195.4 ("Locked") and 299.6 ("Not Owned"). Widen
+    // the label to 170 and let TMP auto-size it between 48 and 20.
+    // Hardcoded design values: once auto-sizing runs get_fontSize returns the shrunk
+    // size, so the current font size is never read back.
+    void FitCardStoryLockLabel(void* textComponent, const std::string& text) {
+        if (!textComponent || !IsNativeObjectAlive(textComponent)) return;
+        auto klass = Il2cppUtils::get_class_from_instance(textComponent);
+        if (!klass || !klass->name || strcmp(klass->name, "SolisText") != 0) return;
+
+        // Classify by the CURRENT path on every call: cells are pooled, so a stale
+        // pointer may belong to a different screen now (same rule as the other fits).
+        const std::string path = GetUnityComponentPath(textComponent);
+        // Strip the " [component=...]" suffix GetUnityComponentPath appends.
+        const auto componentSuffix = path.find(" [component=");
+        std::string stripped = path;
+        if (componentSuffix != std::string::npos) stripped.erase(componentSuffix);
+        constexpr const char* kLockLabelSuffix = "FrontRoot/Lock/SolisText";
+        if (stripped.size() < strlen(kLockLabelSuffix) ||
+            stripped.compare(stripped.size() - strlen(kLockLabelSuffix), strlen(kLockLabelSuffix), kLockLabelSuffix) != 0) {
+            return;
+        }
+        // The card story grid root sits deeper than GetUnityComponentPath's default
+        // depth, so re-walk the parents with a larger depth to see the
+        // CardStoryListCellThumbnail ancestor (same pattern as the filter-sheet /
+        // photo-header gates). No caching: Unity pools components.
+        static auto csl_get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
+        if (!csl_get_transform) return;
+        void* tr = csl_get_transform->Invoke<void*>(textComponent);
+        if (!tr || !IsNativeObjectAlive(tr)) return;
+        const std::string deepPath = GetUnityTransformPath(tr, 30);
+        if (deepPath.find("CardStoryListCellThumbnail") == std::string::npos) return;
+
+        static auto csl_set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
+        static auto csl_set_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMax", {"System.Single"});
+        static auto csl_set_fontSizeMin = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMin", {"System.Single"});
+        static auto csl_set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+        static auto csl_set_sizeDelta = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_sizeDelta", {"UnityEngine.Vector2"});
+        if (!csl_set_enableAutoSizing || !csl_set_fontSizeMax || !csl_set_fontSizeMin ||
+            !csl_set_enableWordWrapping || !csl_set_sizeDelta) return;
+
+        // Hardcoded design values, applied every call so repeated calls on the same
+        // (pooled) label are idempotent. Keep the current height.
+        constexpr float kLockLabelWidth = 170.0f;
+        ImageDebugVector2 sz{};
+        if (!ReadRectTransformVec2(textComponent, true, &sz)) return;
+        csl_set_sizeDelta->Invoke<void>(tr, UnityResolve::UnityType::Vector2(kLockLabelWidth, sz.y));
+
+        csl_set_enableWordWrapping->Invoke<void>(textComponent, false);
+        csl_set_fontSizeMax->Invoke<void>(textComponent, 48.0f);
+        csl_set_fontSizeMin->Invoke<void>(textComponent, 20.0f);
+        csl_set_enableAutoSizing->Invoke<void>(textComponent, true);
+
+        if (Config::debugMasterDbLog) {
+            Log::InfoFmt("[CardStoryLockFit] path=%s text=%.40s w=%.1f->%.1f",
+                         path.c_str(), text.c_str(), sz.x, kLockLabelWidth);
+        }
+    }
+
     void ProbeTextComponent(void* textComponent, const std::string& text) {
         ProbeScreenRoot(textComponent);
         TryApplyLiveHudGeometry(textComponent, text);
         FitStoryHashtagRow(textComponent, text);
+        FitCardStoryLockLabel(textComponent, text);
         FitStoryChapterRow(textComponent, text);
         FitOrientationSelectorLabel(textComponent, text);
         FitCallHistorySheetTitle(textComponent, text);
