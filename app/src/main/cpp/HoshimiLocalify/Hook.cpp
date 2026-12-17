@@ -4187,16 +4187,27 @@ namespace HoshimiLocal::HookMain {
 
         // Fixed cost from the row's HorizontalLayoutGroup: spacing between the
         // children and left/right padding do not scale with the font size.
-        static auto sh_get_spacing = Il2cppUtils::GetMethod("UnityEngine.UI.dll", "UnityEngine", "HorizontalLayoutGroup", "get_spacing");
-        static auto sh_get_padding = Il2cppUtils::GetMethod("UnityEngine.UI.dll", "UnityEngine", "LayoutGroup", "get_padding");
+        static auto sh_get_spacing = Il2cppUtils::GetMethod("UnityEngine.UI.dll", "UnityEngine.UI", "HorizontalOrVerticalLayoutGroup", "get_spacing");
+        static auto sh_get_padding = Il2cppUtils::GetMethod("UnityEngine.UI.dll", "UnityEngine.UI", "LayoutGroup", "get_padding");
+        static auto sh_get_layoutClass = Il2cppUtils::GetClass("UnityEngine.UI.dll", "UnityEngine.UI", "HorizontalLayoutGroup");
         static auto sh_get_rectOffset_left = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectOffset", "get_left");
         static auto sh_get_rectOffset_right = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectOffset", "get_right");
+        // The spacing/padding getters live on the row's HorizontalLayoutGroup
+        // component, not on its Transform.
+        void* layoutComp = nullptr;
+        if (sh_getComponent && sh_get_layoutClass && sh_get_gameObject) {
+            void* rowGo = sh_get_gameObject->Invoke<void*>(rowTr);
+            if (rowGo && IsNativeObjectAlive(rowGo)) {
+                layoutComp = sh_getComponent->Invoke<void*>(rowGo, sh_get_layoutClass->GetType());
+                if (!layoutComp || !IsNativeObjectAlive(layoutComp)) layoutComp = nullptr;
+            }
+        }
         float spacing = 0.0f;
-        if (sh_get_spacing) spacing = sh_get_spacing->Invoke<float>(rowTr);
+        if (sh_get_spacing && layoutComp) spacing = sh_get_spacing->Invoke<float>(layoutComp);
         int padL = 0;
         int padR = 0;
-        if (sh_get_padding) {
-            if (const auto pad = sh_get_padding->Invoke<void*>(rowTr)) {
+        if (sh_get_padding && layoutComp) {
+            if (const auto pad = sh_get_padding->Invoke<void*>(layoutComp)) {
                 if (sh_get_rectOffset_left) padL = sh_get_rectOffset_left->Invoke<int>(pad);
                 if (sh_get_rectOffset_right) padR = sh_get_rectOffset_right->Invoke<int>(pad);
             }
