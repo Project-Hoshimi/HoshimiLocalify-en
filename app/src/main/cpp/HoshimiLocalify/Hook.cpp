@@ -4429,6 +4429,19 @@ namespace HoshimiLocal::HookMain {
         }
     }
 
+    // True when the component's path (without the " [component=...]" suffix
+    // GetUnityComponentPath appends) ends with the StoryEpisodeTitle suffix.
+    // Shared gate for FitStoryEpisodeTitle and GetStoryEpisodeTitleNewlineFix.
+    bool IsStoryEpisodeTitleComponent(void* component) {
+        constexpr const char* kEpisodeTitleSuffix = "HeaderImageContainer/StoryInfo/Layout/EpisodeInfo/StoryEpisodeTitle";
+        std::string path = GetUnityComponentPath(component);
+        // Drop the " [component=...]" suffix GetUnityComponentPath appends.
+        const auto componentSuffix = path.find(" [component=");
+        if (componentSuffix != std::string::npos) path.erase(componentSuffix);
+        return path.size() >= strlen(kEpisodeTitleSuffix) &&
+               path.compare(path.size() - strlen(kEpisodeTitleSuffix), strlen(kEpisodeTitleSuffix), kEpisodeTitleSuffix) == 0;
+    }
+
     // Set while FitStoryEpisodeTitle measures/restores the episode-title font size;
     // GetPreferredValues re-enters the TMP text hooks, which must pass straight
     // through to the originals while it is set (same rule as storyChapterMeasuring).
@@ -4445,7 +4458,9 @@ namespace HoshimiLocal::HookMain {
     // sites (not from ProbeTextComponent) so it always measures the exact final
     // string the setter will display.
     void FitStoryEpisodeTitle(void* textComponent, const std::string& finalStr) {
-        if (storyEpisodeMeasuring) return;
+        // Skip while any measuring flag is set: GetPreferredValues re-enters the
+        // TMP text hooks, and a nested fit here would re-enter measurement.
+        if (storyHashtagMeasuring || storyEpisodeMeasuring || storyChapterMeasuring) return;
         if (!textComponent || !IsNativeObjectAlive(textComponent)) return;
         auto klass = Il2cppUtils::get_class_from_instance(textComponent);
         if (!klass || !klass->name || strcmp(klass->name, "SolisText") != 0) return;
@@ -4454,15 +4469,10 @@ namespace HoshimiLocal::HookMain {
         // The component name is always "StoryEpisodeTitle" for this screen.
         if (GetUnityObjectName(textComponent) != "StoryEpisodeTitle") return;
 
-        // Classify by the CURRENT path on every call: the label is reused when the
-        // player selects another episode, so a stale pointer may show another title.
-        // Use endsWith-style check: the path must END with this exact suffix.
-        const std::string path = GetUnityComponentPath(textComponent);
-        constexpr const char* kEpisodeTitleSuffix = "HeaderImageContainer/StoryInfo/Layout/EpisodeInfo/StoryEpisodeTitle";
-        if (path.size() < strlen(kEpisodeTitleSuffix) || 
-            path.compare(path.size() - strlen(kEpisodeTitleSuffix), strlen(kEpisodeTitleSuffix), kEpisodeTitleSuffix) != 0) {
-            return;
-        }
+        // Shared gate (same rule as GetStoryEpisodeTitleNewlineFix): the path part
+        // before the " [component=...]" suffix must END with the exact episode-title
+        // suffix, classified on every call because the label is reused.
+        if (!IsStoryEpisodeTitleComponent(textComponent)) return;
 
         static thread_local bool busy = false;
         if (busy) return;
@@ -4517,7 +4527,7 @@ namespace HoshimiLocal::HookMain {
             if (scr_set_enableWordWrapping_forMeasure) scr_set_enableWordWrapping_forMeasure->Invoke<void>(textComponent, false);
             // Set font size to design size before measuring
             scr_set_fontSize->Invoke<void>(textComponent, designSize);
-            
+
             const auto pref = scr_getPreferredValues->Invoke<UnityResolve::UnityType::Vector2>(textComponent, measureStr);
             prefWidth = pref.x;
         }
@@ -4548,21 +4558,17 @@ namespace HoshimiLocal::HookMain {
     std::string GetStoryEpisodeTitleNewlineFix(void* self, const std::string& finalStr) {
         if (!self || !IsNativeObjectAlive(self) || finalStr.empty()) return finalStr;
         if (finalStr.find('\n') == std::string::npos && finalStr.find('\r') == std::string::npos) return finalStr;
-        
+
         // Check class first (same as FitStoryEpisodeTitle)
         auto klass = Il2cppUtils::get_class_from_instance(self);
         if (!klass || !klass->name || strcmp(klass->name, "SolisText") != 0) return finalStr;
-        
+
         // Cheap component-name gate first (same as FitStoryEpisodeTitle)
         if (GetUnityObjectName(self) != "StoryEpisodeTitle") return finalStr;
-        
-        // Use endsWith-style check (same as FitStoryEpisodeTitle)
-        const std::string path = GetUnityComponentPath(self);
-        constexpr const char* kEpisodeTitleSuffix = "HeaderImageContainer/StoryInfo/Layout/EpisodeInfo/StoryEpisodeTitle";
-        if (path.size() < strlen(kEpisodeTitleSuffix) || 
-            path.compare(path.size() - strlen(kEpisodeTitleSuffix), strlen(kEpisodeTitleSuffix), kEpisodeTitleSuffix) != 0) {
-            return finalStr;
-        }
+
+        // Shared gate (same rule as FitStoryEpisodeTitle): path part before the
+        // " [component=...]" suffix must end with the exact episode-title suffix.
+        if (!IsStoryEpisodeTitleComponent(self)) return finalStr;
 
         std::string out;
         out.reserve(finalStr.size());
@@ -5884,6 +5890,9 @@ namespace HoshimiLocal::HookMain {
             TMP_Text_PopulateTextBackingArray_Orig(self, UnityResolve::UnityType::String::New("[TP]" + text->ToString()), start, length + 4);
         }
         else {
+            // Passthrough set of the label: fit with the original text so a
+            // reused title never keeps the previous title's shrink/wrap.
+            FitStoryEpisodeTitle(self, origText);
             TMP_Text_PopulateTextBackingArray_Orig(self, text, start, length);
         }
         UpdateFont(self);
@@ -5948,6 +5957,9 @@ namespace HoshimiLocal::HookMain {
             TMP_Text_set_text_Orig(self, UnityResolve::UnityType::String::New("[TT]" + origText), mtd);
         }
         else {
+            // Passthrough set of the label: fit with the original text so a
+            // reused title never keeps the previous title's shrink/wrap.
+            FitStoryEpisodeTitle(self, origText);
             TMP_Text_set_text_Orig(self, value, mtd);
         }
         UpdateFont(self);
@@ -6012,6 +6024,9 @@ namespace HoshimiLocal::HookMain {
             TMP_Text_SetText_1_Orig(self, UnityResolve::UnityType::String::New("[T1]" + origText), mtd);
         }
         else {
+            // Passthrough set of the label: fit with the original text so a
+            // reused title never keeps the previous title's shrink/wrap.
+            FitStoryEpisodeTitle(self, origText);
             TMP_Text_SetText_1_Orig(self, sourceText, mtd);
         }
         UpdateFont(self);
@@ -6077,6 +6092,9 @@ namespace HoshimiLocal::HookMain {
 			TMP_Text_SetText_2_Orig(self, UnityResolve::UnityType::String::New("[TS]" + sourceText->ToString()), syncTextInputBox, mtd);
 		}
 		else {
+			// Passthrough set of the label: fit with the original text so a
+			// reused title never keeps the previous title's shrink/wrap.
+			FitStoryEpisodeTitle(self, origText);
 			TMP_Text_SetText_2_Orig(self, sourceText, syncTextInputBox, mtd);
 		}
 		UpdateFont(self);
@@ -6280,6 +6298,9 @@ namespace HoshimiLocal::HookMain {
                     }
                 }
             }
+            // Passthrough set of the label: fit with the original text so a
+            // reused title never keeps the previous title's shrink/wrap.
+            FitStoryEpisodeTitle(self, std::string());
         }
         TMP_Text_SetCharArray_Orig(self, charArray, start, count, mtd);
     }
