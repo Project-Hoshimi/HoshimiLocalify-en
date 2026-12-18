@@ -4930,17 +4930,17 @@ namespace HoshimiLocal::HookMain {
         // lookup does not run GetMethod on every application.
         using SetPivotInjectedFn = void (*)(void*, UnityResolve::UnityType::Vector2*, void*);
         static auto acl_set_pivot = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_pivot", {"UnityEngine.Vector2"});
-        static SetPivotInjectedFn acl_set_pivot_injected = nullptr;
-        if (!acl_set_pivot) {
-            acl_set_pivot_injected = reinterpret_cast<SetPivotInjectedFn>(
+        static SetPivotInjectedFn acl_set_pivot_injected = []() -> SetPivotInjectedFn {
+            if (acl_set_pivot) return nullptr;
+            return reinterpret_cast<SetPivotInjectedFn>(
                 Il2cppUtils::GetMethodPointer(
                     "UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_pivot_Injected", {"UnityEngine.Vector2&"}));
-            if (!acl_set_pivot_injected) {
-                if (Config::debugMasterDbLog) {
-                    Log::InfoFmt("[ActivityCellLimitFit] SKIP no pivot setter path=%s", path.c_str());
-                }
-                return;
+        }();
+        if (!acl_set_pivot && !acl_set_pivot_injected) {
+            if (Config::debugMasterDbLog) {
+                Log::InfoFmt("[ActivityCellLimitFit] SKIP no pivot setter path=%s", path.c_str());
             }
+            return;
         }
 
         // Pivot x becomes 1 (the label's right edge): put that edge at +95 and
