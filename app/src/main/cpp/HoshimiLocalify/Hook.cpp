@@ -4776,7 +4776,8 @@ namespace HoshimiLocal::HookMain {
 
         static auto acn_get_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableAutoSizing");
         static auto acn_get_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableWordWrapping");
-        if (!acn_get_enableAutoSizing || !acn_get_enableWordWrapping) return;
+        static auto acn_get_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSizeMax");
+        if (!acn_get_enableAutoSizing || !acn_get_enableWordWrapping || !acn_get_fontSizeMax) return;
 
         ImageDebugVector2 sz{};
         if (!ReadRectTransformVec2(textComponent, true, &sz)) return;
@@ -4784,13 +4785,16 @@ namespace HoshimiLocal::HookMain {
         constexpr float kActivityNameWidth = 315.0f;
         constexpr float kActivityNameHeight = 100.0f;
 
-        // Already applied (rect set, auto-size on and word wrap on) → skip until
-        // the game resets one of them, then re-apply (same rule as
-        // FitPromotionCharacterName). Requiring height 100 and word wrap on also
-        // re-fits builds that applied the earlier 315x60 single-line settings.
+        // Already applied (rect set, auto-size on, word wrap on and the capped
+        // font size max) → skip until the game resets one of them, then
+        // re-apply (same rule as FitPromotionCharacterName). Requiring height
+        // 100 and word wrap on also re-fits builds that applied the earlier
+        // 315x60 single-line settings. Requiring the font-size max re-fits
+        // labels left at the earlier max of 60.
         if (std::fabs(sz.x - kActivityNameWidth) < 0.5f && std::fabs(sz.y - kActivityNameHeight) < 0.5f &&
             acn_get_enableAutoSizing->Invoke<bool>(textComponent) &&
-            acn_get_enableWordWrapping->Invoke<bool>(textComponent)) return;
+            acn_get_enableWordWrapping->Invoke<bool>(textComponent) &&
+            std::fabs(acn_get_fontSizeMax->Invoke<float>(textComponent) - 44.0f) < 0.5f) return;
 
         static auto acn_get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
         static auto acn_set_sizeDelta = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_sizeDelta", {"UnityEngine.Vector2"});
@@ -4810,8 +4814,10 @@ namespace HoshimiLocal::HookMain {
 
         // Word wrap on so long titles wrap onto two lines instead of shrinking.
         acn_set_enableWordWrapping->Invoke<void>(textComponent, true);
-        // Hardcoded: with auto-size on the font-size getter returns the shrunk size.
-        constexpr float kActivityNameFontSizeMax = 60.0f;
+        // Hardcoded: with auto-size on the font-size getter returns the shrunk
+        // size. Capped so short single-line titles (e.g. "Greeting") render
+        // closer in size to wrapped two-line titles (~42–44).
+        constexpr float kActivityNameFontSizeMax = 44.0f;
         constexpr float kActivityNameFontSizeMin = 36.0f;
         acn_set_fontSizeMax->Invoke<void>(textComponent, kActivityNameFontSizeMax);
         acn_set_fontSizeMin->Invoke<void>(textComponent, kActivityNameFontSizeMin);
