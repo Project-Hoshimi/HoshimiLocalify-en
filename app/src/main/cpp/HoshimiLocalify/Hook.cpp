@@ -4913,49 +4913,56 @@ namespace HoshimiLocal::HookMain {
         static auto acl_set_sizeDelta = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_sizeDelta", {"UnityEngine.Vector2"});
         if (!acl_set_anchoredPosition || !acl_set_sizeDelta) return;
 
+        // Resolve every setter before writing anything so a missing method
+        // leaves the component untouched (no partial application).
+        static auto acl_get_alignment = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_alignment");
+        static auto acl_set_alignment = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_alignment", {"TMPro.TextAlignmentOptions"});
+        static auto acl_set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+        static auto acl_set_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMax", {"System.Single"});
+        static auto acl_set_fontSizeMin = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMin", {"System.Single"});
+        static auto acl_set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
+        if (!acl_set_enableWordWrapping || !acl_set_fontSizeMax || !acl_set_fontSizeMin || !acl_set_enableAutoSizing) return;
+
         // Pivot setter: the plain set_pivot is usually missing from the stripped
         // build; fall back to the set_pivot_Injected pointer (same Vector2&
         // signature as the *_Injected getters) the way the existing code
-        // resolves Injected methods.
-        auto setPivot = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_pivot", {"UnityEngine.Vector2"});
-        if (!setPivot) {
-            using SetPivotInjectedFn = void (*)(void*, UnityResolve::UnityType::Vector2*, void*);
-            auto setPivotPtr = reinterpret_cast<SetPivotInjectedFn>(Il2cppUtils::GetMethodPointer(
-                "UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_pivot_Injected", {"UnityEngine.Vector2&"}));
-            if (setPivotPtr) {
-                UnityResolve::UnityType::Vector2 newPivot(1.0f, pivot.y);
-                setPivotPtr(tr, &newPivot, nullptr);
-            } else {
+        // resolves Injected methods. Resolved once (static) so the plain
+        // lookup does not run GetMethod on every application.
+        using SetPivotInjectedFn = void (*)(void*, UnityResolve::UnityType::Vector2*, void*);
+        static auto acl_set_pivot = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_pivot", {"UnityEngine.Vector2"});
+        static SetPivotInjectedFn acl_set_pivot_injected = nullptr;
+        if (!acl_set_pivot) {
+            acl_set_pivot_injected = reinterpret_cast<SetPivotInjectedFn>(
+                Il2cppUtils::GetMethodPointer(
+                    "UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_pivot_Injected", {"UnityEngine.Vector2&"}));
+            if (!acl_set_pivot_injected) {
                 if (Config::debugMasterDbLog) {
                     Log::InfoFmt("[ActivityCellLimitFit] SKIP no pivot setter path=%s", path.c_str());
                 }
                 return;
             }
-        } else {
-            setPivot->Invoke<void>(tr, UnityResolve::UnityType::Vector2(1.0f, pivot.y));
         }
 
-        // Pivot x is now 1 (the label's right edge): put that edge at +95 and
+        // Pivot x becomes 1 (the label's right edge): put that edge at +95 and
         // widen the box to 70 around the right edge, keeping the vertical
         // position and height.
+        if (acl_set_pivot) {
+            acl_set_pivot->Invoke<void>(tr, UnityResolve::UnityType::Vector2(1.0f, pivot.y));
+        } else {
+            UnityResolve::UnityType::Vector2 newPivot(1.0f, pivot.y);
+            acl_set_pivot_injected(tr, &newPivot, nullptr);
+        }
         acl_set_anchoredPosition->Invoke<void>(tr, UnityResolve::UnityType::Vector2(kActivityLimitRightX, ap.y));
         acl_set_sizeDelta->Invoke<void>(tr, UnityResolve::UnityType::Vector2(kActivityLimitWidth, sz.y));
 
         // Horizontally right-align the text, keeping the vertical bits. TMP
         // TextAlignmentOptions: the low byte holds the horizontal flags
         // (Left=1, Center=2, Right=4); the vertical flags start at 0x100.
-        static auto acl_get_alignment = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_alignment");
-        static auto acl_set_alignment = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_alignment", {"TMPro.TextAlignmentOptions"});
+        // Optional: skipped silently when the alignment methods are missing.
         if (acl_get_alignment && acl_set_alignment) {
             const int current = acl_get_alignment->Invoke<int>(textComponent);
             acl_set_alignment->Invoke<void>(textComponent, (current & 0xFF00) | 4);
         }
-
-        static auto acl_set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
-        static auto acl_set_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMax", {"System.Single"});
-        static auto acl_set_fontSizeMin = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMin", {"System.Single"});
-        static auto acl_set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
-        if (!acl_set_enableWordWrapping || !acl_set_fontSizeMax || !acl_set_fontSizeMin || !acl_set_enableAutoSizing) return;
 
         // Auto-size between 20 and 32, word wrap off (single line).
         acl_set_enableWordWrapping->Invoke<void>(textComponent, false);
