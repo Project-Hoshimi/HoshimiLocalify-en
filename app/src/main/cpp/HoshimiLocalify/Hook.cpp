@@ -4742,12 +4742,248 @@ namespace HoshimiLocal::HookMain {
         }
     }
 
+    // Issue #50: Fan Event activity list card title labels. Each title
+    // (StaminaActivityListCell(Clone)/Button/Name) is 180x60 (font size 60,
+    // auto-size off, word wrap off) and overflows into the level label to its
+    // right, which starts ~337 units from the title's left edge. Set the rect
+    // to 315x100 and let TMP auto-size between 36 and 60 with word wrap on, so
+    // long titles wrap onto two lines at a larger size instead of shrinking to
+    // one small line. No GetPreferredValues (corrupts the text buffer in this game).
+    void FitActivityListCellName(void* textComponent, const std::string& text) {
+        if (!textComponent || !IsNativeObjectAlive(textComponent)) return;
+        auto klass = Il2cppUtils::get_class_from_instance(textComponent);
+        if (!klass || !klass->name ||
+            (strcmp(klass->name, "SolisText") != 0 && strcmp(klass->name, "TextMeshProUGUI") != 0)) return;
+
+        // Classify by the CURRENT path on every call: cells are pooled, so a
+        // stale pointer may belong to a different screen now (same rule as the
+        // other fits). No caching by pointer.
+        const std::string path = GetUnityComponentPath(textComponent);
+        // Strip the " [component=...]" suffix GetUnityComponentPath appends.
+        const auto componentSuffix = path.find(" [component=");
+        std::string stripped = path;
+        if (componentSuffix != std::string::npos) stripped.erase(componentSuffix);
+        constexpr const char* kActivityNameSuffix = "/StaminaActivityListCell(Clone)/Button/Name";
+        if (stripped.size() < strlen(kActivityNameSuffix) ||
+            stripped.compare(stripped.size() - strlen(kActivityNameSuffix), strlen(kActivityNameSuffix), kActivityNameSuffix) != 0) {
+            return;
+        }
+
+        // Setting rect sizes can trigger layout / TMP dimension changes, so keep it non-reentrant.
+        static thread_local bool busy = false;
+        if (busy) return;
+        ScopedThreadFlag busyGuard(busy);
+
+        static auto acn_get_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableAutoSizing");
+        static auto acn_get_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableWordWrapping");
+        static auto acn_get_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_fontSizeMax");
+        if (!acn_get_enableAutoSizing || !acn_get_enableWordWrapping || !acn_get_fontSizeMax) return;
+
+        ImageDebugVector2 sz{};
+        if (!ReadRectTransformVec2(textComponent, true, &sz)) return;
+
+        constexpr float kActivityNameWidth = 315.0f;
+        constexpr float kActivityNameHeight = 100.0f;
+
+        // Already applied (rect set, auto-size on, word wrap on and the capped
+        // font size max) → skip until the game resets one of them, then
+        // re-apply (same rule as FitPromotionCharacterName). Requiring height
+        // 100 and word wrap on also re-fits builds that applied the earlier
+        // 315x60 single-line settings. Requiring the font-size max re-fits
+        // labels left at the earlier max of 60.
+        if (std::fabs(sz.x - kActivityNameWidth) < 0.5f && std::fabs(sz.y - kActivityNameHeight) < 0.5f &&
+            acn_get_enableAutoSizing->Invoke<bool>(textComponent) &&
+            acn_get_enableWordWrapping->Invoke<bool>(textComponent) &&
+            std::fabs(acn_get_fontSizeMax->Invoke<float>(textComponent) - 44.0f) < 0.5f) return;
+
+        static auto acn_get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
+        static auto acn_set_sizeDelta = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_sizeDelta", {"UnityEngine.Vector2"});
+        static auto acn_set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+        static auto acn_set_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMax", {"System.Single"});
+        static auto acn_set_fontSizeMin = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMin", {"System.Single"});
+        static auto acn_set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
+        if (!acn_get_transform || !acn_set_sizeDelta || !acn_set_enableWordWrapping ||
+            !acn_set_fontSizeMax || !acn_set_fontSizeMin || !acn_set_enableAutoSizing) return;
+
+        void* tr = acn_get_transform->Invoke<void*>(textComponent);
+        if (!tr || !IsNativeObjectAlive(tr)) return;
+
+        // Pivot y=0.5, so the taller rect grows equally up and down, which the
+        // card has room for.
+        acn_set_sizeDelta->Invoke<void>(tr, UnityResolve::UnityType::Vector2(kActivityNameWidth, kActivityNameHeight));
+
+        // Word wrap on so long titles wrap onto two lines instead of shrinking.
+        acn_set_enableWordWrapping->Invoke<void>(textComponent, true);
+        // Hardcoded: with auto-size on the font-size getter returns the shrunk
+        // size. Capped so short single-line titles (e.g. "Greeting") render
+        // closer in size to wrapped two-line titles (~42–44).
+        constexpr float kActivityNameFontSizeMax = 44.0f;
+        constexpr float kActivityNameFontSizeMin = 36.0f;
+        acn_set_fontSizeMax->Invoke<void>(textComponent, kActivityNameFontSizeMax);
+        acn_set_fontSizeMin->Invoke<void>(textComponent, kActivityNameFontSizeMin);
+        acn_set_enableAutoSizing->Invoke<void>(textComponent, true);
+
+        if (Config::debugMasterDbLog) {
+            Log::InfoFmt("[ActivityCellNameFit] path=%s text=%.40s w=%.1f->%.1f h=%.1f->%.1f",
+                         path.c_str(), text.c_str(), sz.x, kActivityNameWidth, sz.y, kActivityNameHeight);
+        }
+    }
+
+    // Issue #50: Fan Event activity list card level-cap label ("Max"). The
+    // label (StaminaActivityListCell(Clone)/Button/LevelRoot/Limit) is a 60x30
+    // box whose text is ~73 wide at font 32, so it overflows left into the
+    // level text ("Lv40") beside it. Right-align the label to the right edge of
+    // LevelRoot (x = +95 in the parent): set the pivot x to 1, move the box so
+    // its right edge sits at +95, widen it to 70 and right-align the text.
+    // No GetPreferredValues (corrupts the text buffer in this game).
+    void FitActivityListCellLevelLimit(void* textComponent, const std::string& text) {
+        if (!textComponent || !IsNativeObjectAlive(textComponent)) return;
+        auto klass = Il2cppUtils::get_class_from_instance(textComponent);
+        if (!klass || !klass->name ||
+            (strcmp(klass->name, "SolisText") != 0 && strcmp(klass->name, "TextMeshProUGUI") != 0)) return;
+
+        // Classify by the CURRENT path on every call: cells are pooled, so a
+        // stale pointer may belong to a different screen now (same rule as the
+        // other fits). No caching by pointer.
+        const std::string path = GetUnityComponentPath(textComponent);
+        // Strip the " [component=...]" suffix GetUnityComponentPath appends.
+        const auto componentSuffix = path.find(" [component=");
+        std::string stripped = path;
+        if (componentSuffix != std::string::npos) stripped.erase(componentSuffix);
+        constexpr const char* kActivityLimitSuffix = "/StaminaActivityListCell(Clone)/Button/LevelRoot/Limit";
+        if (stripped.size() < strlen(kActivityLimitSuffix) ||
+            stripped.compare(stripped.size() - strlen(kActivityLimitSuffix), strlen(kActivityLimitSuffix), kActivityLimitSuffix) != 0) {
+            return;
+        }
+
+        // Setting rect sizes can trigger layout / TMP dimension changes, so keep it non-reentrant.
+        static thread_local bool busy = false;
+        if (busy) return;
+        ScopedThreadFlag busyGuard(busy);
+
+        static auto acl_get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
+        static auto acl_get_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableAutoSizing");
+        if (!acl_get_transform || !acl_get_enableAutoSizing) return;
+
+        void* tr = acl_get_transform->Invoke<void*>(textComponent);
+        if (!tr) return;
+
+        // Read the current pivot, anchors and rect. The plain RectTransform
+        // vector getters are unavailable in this build, so read anchoredPosition
+        // and sizeDelta through the *_Injected pointers (ReadRectTransformVec2).
+        // get_pivot is fine as a plain getter (NarrowCoreFanRateLabel uses it).
+        // anchorMin/anchorMax have no *_Injected variant; the StoryLayoutProbe
+        // diagnostic (commit 50447af) read them as plain Vector2 returns via
+        // Invoke<Vector2>, which the Method::Invoke wrapper (a direct call
+        // through the method function pointer) supports for struct returns.
+        static auto acl_get_anchorMin = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_anchorMin");
+        static auto acl_get_anchorMax = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_anchorMax");
+        static auto acl_get_pivot = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "get_pivot");
+        if (!acl_get_anchorMin || !acl_get_anchorMax || !acl_get_pivot) return;
+
+        const auto pivot = acl_get_pivot->Invoke<UnityResolve::UnityType::Vector2>(tr);
+        const auto anchorMin = acl_get_anchorMin->Invoke<UnityResolve::UnityType::Vector2>(tr);
+        const auto anchorMax = acl_get_anchorMax->Invoke<UnityResolve::UnityType::Vector2>(tr);
+        // Right-aligning to a fixed x only makes sense for centre-x anchors;
+        // anything else leaves the layout uninterpretable.
+        if (std::fabs(anchorMin.x - 0.5f) > 0.001f || std::fabs(anchorMax.x - 0.5f) > 0.001f) {
+            if (Config::debugMasterDbLog) {
+                Log::InfoFmt("[ActivityCellLimitFit] SKIP anchors x=(%.3f,%.3f) path=%s",
+                             anchorMin.x, anchorMax.x, path.c_str());
+            }
+            return;
+        }
+
+        ImageDebugVector2 ap{};
+        ImageDebugVector2 sz{};
+        if (!ReadRectTransformVec2(textComponent, false, &ap)) return;
+        if (!ReadRectTransformVec2(textComponent, true, &sz)) return;
+
+        constexpr float kActivityLimitWidth = 70.0f;
+        // LevelRoot right edge in parent coordinates (LevelRoot is 190 wide,
+        // centred, so +95).
+        constexpr float kActivityLimitRightX = 95.0f;
+
+        // Already applied (width 70, pivot x 1, auto-size on) → skip until the
+        // game resets one of them, then re-apply (same rule as the other fits).
+        if (std::fabs(sz.x - kActivityLimitWidth) < 0.5f && std::fabs(pivot.x - 1.0f) < 0.01f &&
+            acl_get_enableAutoSizing->Invoke<bool>(textComponent)) return;
+
+        static auto acl_set_anchoredPosition = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_anchoredPosition", {"UnityEngine.Vector2"});
+        static auto acl_set_sizeDelta = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_sizeDelta", {"UnityEngine.Vector2"});
+        if (!acl_set_anchoredPosition || !acl_set_sizeDelta) return;
+
+        // Resolve every setter before writing anything so a missing method
+        // leaves the component untouched (no partial application).
+        static auto acl_get_alignment = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_alignment");
+        static auto acl_set_alignment = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_alignment", {"TMPro.TextAlignmentOptions"});
+        static auto acl_set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+        static auto acl_set_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMax", {"System.Single"});
+        static auto acl_set_fontSizeMin = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMin", {"System.Single"});
+        static auto acl_set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
+        if (!acl_set_enableWordWrapping || !acl_set_fontSizeMax || !acl_set_fontSizeMin || !acl_set_enableAutoSizing) return;
+
+        // Pivot setter: the plain set_pivot is usually missing from the stripped
+        // build; fall back to the set_pivot_Injected pointer (same Vector2&
+        // signature as the *_Injected getters) the way the existing code
+        // resolves Injected methods. Resolved once (static) so the plain
+        // lookup does not run GetMethod on every application.
+        using SetPivotInjectedFn = void (*)(void*, UnityResolve::UnityType::Vector2*, void*);
+        static auto acl_set_pivot = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_pivot", {"UnityEngine.Vector2"});
+        static SetPivotInjectedFn acl_set_pivot_injected = []() -> SetPivotInjectedFn {
+            if (acl_set_pivot) return nullptr;
+            return reinterpret_cast<SetPivotInjectedFn>(
+                Il2cppUtils::GetMethodPointer(
+                    "UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_pivot_Injected", {"UnityEngine.Vector2&"}));
+        }();
+        if (!acl_set_pivot && !acl_set_pivot_injected) {
+            if (Config::debugMasterDbLog) {
+                Log::InfoFmt("[ActivityCellLimitFit] SKIP no pivot setter path=%s", path.c_str());
+            }
+            return;
+        }
+
+        // Pivot x becomes 1 (the label's right edge): put that edge at +95 and
+        // widen the box to 70 around the right edge, keeping the vertical
+        // position and height.
+        if (acl_set_pivot) {
+            acl_set_pivot->Invoke<void>(tr, UnityResolve::UnityType::Vector2(1.0f, pivot.y));
+        } else {
+            UnityResolve::UnityType::Vector2 newPivot(1.0f, pivot.y);
+            acl_set_pivot_injected(tr, &newPivot, nullptr);
+        }
+        acl_set_anchoredPosition->Invoke<void>(tr, UnityResolve::UnityType::Vector2(kActivityLimitRightX, ap.y));
+        acl_set_sizeDelta->Invoke<void>(tr, UnityResolve::UnityType::Vector2(kActivityLimitWidth, sz.y));
+
+        // Horizontally right-align the text, keeping the vertical bits. TMP
+        // TextAlignmentOptions: the low byte holds the horizontal flags
+        // (Left=1, Center=2, Right=4); the vertical flags start at 0x100.
+        // Optional: skipped silently when the alignment methods are missing.
+        if (acl_get_alignment && acl_set_alignment) {
+            const int current = acl_get_alignment->Invoke<int>(textComponent);
+            acl_set_alignment->Invoke<void>(textComponent, (current & 0xFF00) | 4);
+        }
+
+        // Auto-size between 20 and 32, word wrap off (single line).
+        acl_set_enableWordWrapping->Invoke<void>(textComponent, false);
+        acl_set_fontSizeMax->Invoke<void>(textComponent, 32.0f);
+        acl_set_fontSizeMin->Invoke<void>(textComponent, 20.0f);
+        acl_set_enableAutoSizing->Invoke<void>(textComponent, true);
+
+        if (Config::debugMasterDbLog) {
+            Log::InfoFmt("[ActivityCellLimitFit] path=%s text=%.40s w=%.1f->%.1f x=%.1f->%.1f pivotX=%.2f->1.00",
+                         path.c_str(), text.c_str(), sz.x, kActivityLimitWidth, ap.x, kActivityLimitRightX, pivot.x);
+        }
+    }
+
     void ProbeTextComponent(void* textComponent, const std::string& text) {
         ProbeScreenRoot(textComponent);
         TryApplyLiveHudGeometry(textComponent, text);
         FitStoryHashtagRow(textComponent, text);
         FitCardStoryLockLabel(textComponent, text);
         FitPromotionCharacterName(textComponent, text);
+        FitActivityListCellName(textComponent, text);
+        FitActivityListCellLevelLimit(textComponent, text);
         FitStoryChapterRow(textComponent, text);
         FitOrientationSelectorLabel(textComponent, text);
         FitCallHistorySheetTitle(textComponent, text);
