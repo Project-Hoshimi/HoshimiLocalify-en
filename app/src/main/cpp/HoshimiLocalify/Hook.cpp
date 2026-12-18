@@ -4745,9 +4745,10 @@ namespace HoshimiLocal::HookMain {
     // Issue #50: Fan Event activity list card title labels. Each title
     // (StaminaActivityListCell(Clone)/Button/Name) is 180x60 (font size 60,
     // auto-size off, word wrap off) and overflows into the level label to its
-    // right, which starts ~337 units from the title's left edge. Set the width
-    // to 315 and let TMP auto-size between 28 and 60. No GetPreferredValues
-    // (corrupts the text buffer in this game).
+    // right, which starts ~337 units from the title's left edge. Set the rect
+    // to 315x100 and let TMP auto-size between 36 and 60 with word wrap on, so
+    // long titles wrap onto two lines at a larger size instead of shrinking to
+    // one small line. No GetPreferredValues (corrupts the text buffer in this game).
     void FitActivityListCellName(void* textComponent, const std::string& text) {
         if (!textComponent || !IsNativeObjectAlive(textComponent)) return;
         auto klass = Il2cppUtils::get_class_from_instance(textComponent);
@@ -4774,16 +4775,22 @@ namespace HoshimiLocal::HookMain {
         ScopedThreadFlag busyGuard(busy);
 
         static auto acn_get_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableAutoSizing");
-        if (!acn_get_enableAutoSizing) return;
+        static auto acn_get_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableWordWrapping");
+        if (!acn_get_enableAutoSizing || !acn_get_enableWordWrapping) return;
 
         ImageDebugVector2 sz{};
         if (!ReadRectTransformVec2(textComponent, true, &sz)) return;
 
         constexpr float kActivityNameWidth = 315.0f;
+        constexpr float kActivityNameHeight = 100.0f;
 
-        // Already applied (width set and auto-size on) → skip until the game
-        // resets one of them, then re-apply (same rule as FitPromotionCharacterName).
-        if (std::fabs(sz.x - kActivityNameWidth) < 0.5f && acn_get_enableAutoSizing->Invoke<bool>(textComponent)) return;
+        // Already applied (rect set, auto-size on and word wrap on) → skip until
+        // the game resets one of them, then re-apply (same rule as
+        // FitPromotionCharacterName). Requiring height 100 and word wrap on also
+        // re-fits builds that applied the earlier 315x60 single-line settings.
+        if (std::fabs(sz.x - kActivityNameWidth) < 0.5f && std::fabs(sz.y - kActivityNameHeight) < 0.5f &&
+            acn_get_enableAutoSizing->Invoke<bool>(textComponent) &&
+            acn_get_enableWordWrapping->Invoke<bool>(textComponent)) return;
 
         static auto acn_get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
         static auto acn_set_sizeDelta = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_sizeDelta", {"UnityEngine.Vector2"});
@@ -4797,20 +4804,22 @@ namespace HoshimiLocal::HookMain {
         void* tr = acn_get_transform->Invoke<void*>(textComponent);
         if (!tr || !IsNativeObjectAlive(tr)) return;
 
-        // Pivot x=0, so widening only moves the right edge. Keep height 60.
-        acn_set_sizeDelta->Invoke<void>(tr, UnityResolve::UnityType::Vector2(kActivityNameWidth, sz.y));
+        // Pivot y=0.5, so the taller rect grows equally up and down, which the
+        // card has room for.
+        acn_set_sizeDelta->Invoke<void>(tr, UnityResolve::UnityType::Vector2(kActivityNameWidth, kActivityNameHeight));
 
-        acn_set_enableWordWrapping->Invoke<void>(textComponent, false);
+        // Word wrap on so long titles wrap onto two lines instead of shrinking.
+        acn_set_enableWordWrapping->Invoke<void>(textComponent, true);
         // Hardcoded: with auto-size on the font-size getter returns the shrunk size.
         constexpr float kActivityNameFontSizeMax = 60.0f;
-        constexpr float kActivityNameFontSizeMin = 28.0f;
+        constexpr float kActivityNameFontSizeMin = 36.0f;
         acn_set_fontSizeMax->Invoke<void>(textComponent, kActivityNameFontSizeMax);
         acn_set_fontSizeMin->Invoke<void>(textComponent, kActivityNameFontSizeMin);
         acn_set_enableAutoSizing->Invoke<void>(textComponent, true);
 
         if (Config::debugMasterDbLog) {
-            Log::InfoFmt("[ActivityCellNameFit] path=%s text=%.40s w=%.1f->%.1f",
-                         path.c_str(), text.c_str(), sz.x, kActivityNameWidth);
+            Log::InfoFmt("[ActivityCellNameFit] path=%s text=%.40s w=%.1f->%.1f h=%.1f->%.1f",
+                         path.c_str(), text.c_str(), sz.x, kActivityNameWidth, sz.y, kActivityNameHeight);
         }
     }
 
