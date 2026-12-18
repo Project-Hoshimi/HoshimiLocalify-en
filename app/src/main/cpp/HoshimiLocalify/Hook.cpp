@@ -4976,6 +4976,102 @@ namespace HoshimiLocal::HookMain {
         }
     }
 
+    // Issue #52: Promotion detail screen "Return to schedule" button label. The
+    // label (/ScreenRoot/Detail/CloseButton/Text, SolisText, 288x48, font 48,
+    // auto-size off, wrap off, align 4098) needs ~504 units for its text but the
+    // visible CloseButton frame is only 384 wide, so the label overflows. Set the
+    // rect to (parent width - 48) keeping height 48 and let TMP auto-size between
+    // 24 and 48 with word wrap off. No GetPreferredValues (corrupts the text
+    // buffer in this game).
+    void FitActivityDetailCloseButtonText(void* textComponent, const std::string& text) {
+        if (!textComponent || !IsNativeObjectAlive(textComponent)) return;
+        auto klass = Il2cppUtils::get_class_from_instance(textComponent);
+        if (!klass || !klass->name ||
+            (strcmp(klass->name, "SolisText") != 0 && strcmp(klass->name, "TextMeshProUGUI") != 0)) return;
+
+        // Classify by the CURRENT path on every call: components are pooled, so a
+        // stale pointer may belong to a different screen now (same rule as the
+        // other fits). No caching by pointer.
+        const std::string path = GetUnityComponentPath(textComponent);
+        // Strip the " [component=...]" suffix GetUnityComponentPath appends.
+        const auto componentSuffix = path.find(" [component=");
+        std::string stripped = path;
+        if (componentSuffix != std::string::npos) stripped.erase(componentSuffix);
+        constexpr const char* kDetailCloseTextSuffix = "/ScreenRoot/Detail/CloseButton/Text";
+        if (stripped.size() < strlen(kDetailCloseTextSuffix) ||
+            stripped.compare(stripped.size() - strlen(kDetailCloseTextSuffix), strlen(kDetailCloseTextSuffix), kDetailCloseTextSuffix) != 0) {
+            return;
+        }
+
+        // Setting rect sizes can trigger layout / TMP dimension changes, so keep it non-reentrant.
+        static thread_local bool busy = false;
+        if (busy) return;
+        ScopedThreadFlag busyGuard(busy);
+
+        static auto dcf_get_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "get_enableAutoSizing");
+        if (!dcf_get_enableAutoSizing) return;
+
+        ImageDebugVector2 sz{};
+        if (!ReadRectTransformVec2(textComponent, true, &sz)) return;
+
+        // The parent CloseButton holds the visible frame; its width minus
+        // kDetailCloseParentInset is the target. RectTransform getters only
+        // exist as the *_Injected variants, so read it through ReadRectTransformVec2.
+        // Verify the parent's class first: get_parent could hand back a plain
+        // Transform without a RectTransform, which would read garbage via the
+        // injected getter.
+        constexpr float kDetailCloseParentInset = 48.0f;
+        static auto dcf_get_transform = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Component", "get_transform");
+        static auto dcf_get_parent = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Transform", "get_parent");
+        if (!dcf_get_transform || !dcf_get_parent) return;
+        void* tr = dcf_get_transform->Invoke<void*>(textComponent);
+        if (!tr || !IsNativeObjectAlive(tr)) return;
+        void* parentTr = dcf_get_parent->Invoke<void*>(tr);
+        if (!parentTr || !IsNativeObjectAlive(parentTr)) return;
+        auto parentKlass = Il2cppUtils::get_class_from_instance(parentTr);
+        if (!parentKlass || !parentKlass->name || strcmp(parentKlass->name, "RectTransform") != 0) return;
+        ImageDebugVector2 parentSz{};
+        // ReadRectTransformVec2 calls Component.get_transform on its argument, which
+        // works on a Transform too (Transform is a Component, so get_transform
+        // returns itself), so it is safe for the parent transform as well.
+        if (!ReadRectTransformVec2(parentTr, true, &parentSz)) return;
+        const float targetWidth = parentSz.x - kDetailCloseParentInset;
+        if (targetWidth <= 0.0f) return;
+
+        // Already applied (width matches and auto-size on) → skip until the game
+        // resets one of them, then re-apply (same rule as FitPromotionCharacterName).
+        if (std::fabs(sz.x - targetWidth) < 0.5f && dcf_get_enableAutoSizing->Invoke<bool>(textComponent)) return;
+
+        // Resolve every setter before writing anything so a missing method
+        // leaves the component untouched (no partial application).
+        static auto dcf_set_sizeDelta = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform", "set_sizeDelta", {"UnityEngine.Vector2"});
+        static auto dcf_set_enableWordWrapping = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableWordWrapping", {"System.Boolean"});
+        static auto dcf_set_fontSizeMax = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMax", {"System.Single"});
+        static auto dcf_set_fontSizeMin = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_fontSizeMin", {"System.Single"});
+        static auto dcf_set_enableAutoSizing = Il2cppUtils::GetMethod("Unity.TextMeshPro.dll", "TMPro", "TMP_Text", "set_enableAutoSizing", {"System.Boolean"});
+        if (!dcf_set_sizeDelta || !dcf_set_enableWordWrapping || !dcf_set_fontSizeMax ||
+            !dcf_set_fontSizeMin || !dcf_set_enableAutoSizing) return;
+
+        // Alignment and anchored position stay unchanged: anchors and pivot are
+        // centred, so resizing around the pivot keeps the label centred in the
+        // button. Height stays 48.
+        dcf_set_sizeDelta->Invoke<void>(tr, UnityResolve::UnityType::Vector2(targetWidth, sz.y));
+
+        dcf_set_enableWordWrapping->Invoke<void>(textComponent, false);
+        // fontSizeMax is hardcoded because with auto-size on, TMP's font-size
+        // getter returns the shrunk size, not the configured maximum.
+        constexpr float kDetailCloseFontSizeMax = 48.0f;
+        constexpr float kDetailCloseFontSizeMin = 24.0f;
+        dcf_set_fontSizeMax->Invoke<void>(textComponent, kDetailCloseFontSizeMax);
+        dcf_set_fontSizeMin->Invoke<void>(textComponent, kDetailCloseFontSizeMin);
+        dcf_set_enableAutoSizing->Invoke<void>(textComponent, true);
+
+        if (Config::debugMasterDbLog) {
+            Log::InfoFmt("[DetailCloseButtonFit] path=%s text=%.40s w=%.1f->%.1f",
+                         path.c_str(), text.c_str(), sz.x, targetWidth);
+        }
+    }
+
     void ProbeTextComponent(void* textComponent, const std::string& text) {
         ProbeScreenRoot(textComponent);
         TryApplyLiveHudGeometry(textComponent, text);
@@ -4984,6 +5080,7 @@ namespace HoshimiLocal::HookMain {
         FitPromotionCharacterName(textComponent, text);
         FitActivityListCellName(textComponent, text);
         FitActivityListCellLevelLimit(textComponent, text);
+        FitActivityDetailCloseButtonText(textComponent, text);
         FitStoryChapterRow(textComponent, text);
         FitOrientationSelectorLabel(textComponent, text);
         FitCallHistorySheetTitle(textComponent, text);
