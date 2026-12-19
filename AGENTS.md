@@ -31,20 +31,31 @@ The release APK will be located at: `app\build\outputs\apk\release\app-release.a
 
 The debug APK will be located at: `app\build\outputs\apk\debug\app-debug.apk`
 
-## 3. GitHub Actions Release Build
+## 3. Branches and Releases
 
-The GitHub Actions workflow is manual-only. Run `Build APK` from the GitHub Actions tab.
+### Branch flow
 
-The workflow:
+- `main` is the release branch. Every push to `main` publishes a public release, so only release PRs merge into it.
+- `dev` is the integration branch. Open fix and feature PRs against `dev`. Merging into `dev` does not build anything.
+- To release, bump `versionCode` (+1) and `versionName` in `app/build.gradle` on `dev`, then open one `dev` → `main` PR. List every issue it ships in the PR body (`Closes #N`); GitHub only auto-closes issues when a PR merges into `main`.
 
-- Builds the release APK with `./gradlew clean assembleRelease`
-- Reads `versionName` from `app/build.gradle`
-- Renames the APK to `HoshimiLocalify_{versionName}.apk`
-- Creates a git tag using `versionName`
-- Creates or updates the GitHub Release for that tag
-- Uploads the APK as a Release asset
+### GitHub Actions `Build APK` workflow
 
-If the tag already exists on a different commit, the workflow fails instead of overwriting it.
+The workflow runs on:
+
+- a push to `main` (ignoring changes to `*.md` and `docs/`)
+- a `data-release` dispatch from the translation data repository
+- a daily schedule
+- a manual run from the GitHub Actions tab
+
+Each run:
+
+- Picks the latest `Project-Hoshimi/ipr-translation-data-en` release (or the tag from the dispatch).
+- Builds the full and lite release APKs.
+- Publishes them as release `{versionName}-data.{dataTag}` and marks it Latest. If that release already exists, it replaces the APKs.
+- Deletes all but the newest 7 data releases.
+
+Scheduled and dispatched runs skip when the release already exists. Pushes and manual runs always build.
 
 ## 4. Deployment & ADB Commands
 

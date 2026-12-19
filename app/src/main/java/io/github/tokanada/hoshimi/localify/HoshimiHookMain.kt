@@ -348,8 +348,19 @@ class HoshimiHookMain : IXposedHookLoadPackage, IXposedHookZygoteInit {
                 FilesChecker.cleanAssets()
             }
 
+            // Use hot update file
+            // Read the API zip extra once; API assets take precedence over built-in
+            val dataUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra("resource_file", Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra<Uri>("resource_file")
+            }
+
             // Check files version and assets version and update
-            if (programConfig?.useBuiltInAssets == true) {
+            if (programConfig?.useBuiltInAssets == true &&
+                !(programConfig.useAPIAssets && dataUri != null)
+            ) {
                 FilesChecker.initAndCheck(activity.filesDir, modulePath)
             }
 
@@ -358,22 +369,17 @@ class HoshimiHookMain : IXposedHookLoadPackage, IXposedHookZygoteInit {
                 FilesChecker.updateFiles()
             }
 
-            // Use hot update file
             if (programConfig?.useAPIAssets == true) {
-                // val dataUri = intent.data
-                val dataUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    intent.getParcelableExtra("resource_file", Uri::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    intent.getParcelableExtra<Uri>("resource_file")
-                }
-
                 if (dataUri != null) {
                     if (!externalFilesChecked) {
                         externalFilesChecked = true
                         // Log.d(TAG, "dataUri: $dataUri")
-                        FileHotUpdater.updateFilesFromZip(activity, dataUri, activity.filesDir,
+                        val updated = FileHotUpdater.updateFilesFromZip(activity, dataUri, activity.filesDir,
                             false)
+                        if (!updated && programConfig.useBuiltInAssets) {
+                            FilesChecker.cleanAssets()
+                            FilesChecker.initAndCheck(activity.filesDir, modulePath)
+                        }
         }
                 }
                 else if (programConfig.useAPIAssets) {
