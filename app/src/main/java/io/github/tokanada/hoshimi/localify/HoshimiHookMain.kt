@@ -374,8 +374,12 @@ class HoshimiHookMain : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     if (!externalFilesChecked) {
                         externalFilesChecked = true
                         // Log.d(TAG, "dataUri: $dataUri")
-                        FileHotUpdater.updateFilesFromZip(activity, dataUri, activity.filesDir,
+                        val updated = FileHotUpdater.updateFilesFromZip(activity, dataUri, activity.filesDir,
                             false)
+                        if (!updated && programConfig.useBuiltInAssets) {
+                            FilesChecker.cleanAssets()
+                            FilesChecker.initAndCheck(activity.filesDir, modulePath)
+                        }
         }
                 }
                 else if (programConfig.useAPIAssets) {
