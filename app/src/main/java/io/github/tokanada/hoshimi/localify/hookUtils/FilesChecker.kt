@@ -42,6 +42,8 @@ object FilesChecker {
             if (versionFile.exists()) {
                 versionFile.delete()
             }
+            // Wiped local files; allow updateFiles() to copy them again
+            filesUpdated = false
             updateFiles()
         }
     }
