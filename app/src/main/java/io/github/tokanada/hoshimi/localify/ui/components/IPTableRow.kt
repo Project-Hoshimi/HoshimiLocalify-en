@@ -6,17 +6,21 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import io.github.tokanada.hoshimi.localify.ui.components.base.AutoSizeText
 import kotlinx.coroutines.launch
 import androidx.compose.material3.Surface
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
@@ -76,14 +80,24 @@ fun IPTabRow(
 //                                        animationSpec = tween(durationMillis = 250)
 //                                    )
                                 }
-                            },
-                            text = {
-                                Text(
-                                    text = title,
-                                    color = if (pagerState.currentPage == index) Color(0xFF1428ff) else Color.Black
-                                )
                             }
-                        )
+                        ) {
+                            // The text slot of Tab adds 16 dp on both sides, which leaves too little
+                            // room for five tabs on a narrow screen.
+                            Box(
+                                modifier = Modifier.heightIn(min = 48.dp).padding(horizontal = 2.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                val color = if (pagerState.currentPage == index) Color(0xFF1428ff) else Color.Black
+                                key(title, color) {
+                                    AutoSizeText(
+                                        text = title.replace(' ', '\n'),
+                                        textStyle = MaterialTheme.typography.titleSmall.copy(
+                                            color = color, textAlign = TextAlign.Center)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 

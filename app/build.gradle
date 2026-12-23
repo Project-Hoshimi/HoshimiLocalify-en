@@ -17,8 +17,8 @@ android {
         applicationId "io.github.tokanada.hoshimi.localify"
         minSdk 29
         targetSdk 34
-        versionCode 18
-        versionName "v1.7.0"
+        versionCode 19
+        versionName "v2.0.0"
         buildConfigField "String", "VERSION_NAME", "\"${versionName}\""
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
@@ -165,4 +165,6 @@ dependencies {
     implementation(libs.shadowhook)
     compileOnly(libs.xposed.api)
     implementation(libs.kotlinx.serialization.json)
+
+    testImplementation(libs.junit)
 }
