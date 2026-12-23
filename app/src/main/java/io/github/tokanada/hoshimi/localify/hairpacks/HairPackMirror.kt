@@ -33,6 +33,7 @@ class HairPackMirror(
      * New files are copied and checked first. Only then are outdated files removed and the new
      * ones renamed into place, so that the same model never sits under two names: Unity cannot open
      * a bundle twice. A file that cannot be copied is left out (the game uses the original hair).
+     * The three chibi files of an asset are installed or removed together.
      */
     fun apply(list: HairPackFileList): Result {
         if (list.files.isEmpty()) {
@@ -45,37 +46,118 @@ class HairPackMirror(
         tempFolder.deleteRecursively()
 
         val oldIndex = readIndex()
-        val (kept, changed) = list.files.partition { isCurrent(it, oldIndex) }
 
-        val incoming = LinkedHashMap<HairPackFileEntry, File>()
-        if (changed.isNotEmpty()) tempFolder.mkdirs()
-        changed.forEachIndexed { number, entry ->
-            val temp = File(tempFolder, "$number.tmp")
+        val chibiGroups = LinkedHashMap<String, MutableList<Pair<HairPackFileEntry, HairPackFileList.Companion.ChibiPart>>>()
+        val others = ArrayList<HairPackFileEntry>()
+        for (entry in list.files) {
+            val chibi = HairPackFileList.chibiFile(entry.path)
+            if (chibi == null) others += entry
+            else chibiGroups.getOrPut(chibi.first) { ArrayList() } += entry to chibi.second
+        }
+
+        val kept = LinkedHashMap<String, MirroredFile>()
+        var keptCount = 0
+        val singleToCopy = ArrayList<HairPackFileEntry>()
+        for (entry in others) {
+            if (isCurrent(entry, oldIndex)) {
+                kept[entry.path] = MirroredFile(entry.sha256, entry.size)
+                keptCount++
+            }
+            else singleToCopy += entry
+        }
+
+        val groupsToCopy = ArrayList<List<HairPackFileEntry>>()
+        for ((_, items) in chibiGroups) {
+            val entries = items.map { it.first }
+            val complete = items.size == entries.size &&
+                items.size == HairPackFileList.Companion.ChibiPart.values().size &&
+                items.map { it.second }.toSet().size == entries.size
+            if (complete && entries.all { isCurrent(it, oldIndex) }) {
+                for (entry in entries) {
+                    kept[entry.path] = MirroredFile(entry.sha256, entry.size)
+                    keptCount++
+                }
+            }
+            else if (complete) {
+                groupsToCopy += entries
+            }
+            // An incomplete group is not installed; any old files are removed below.
+        }
+
+        val incomingSingles = LinkedHashMap<HairPackFileEntry, File>()
+        val incomingGroups = ArrayList<Pair<List<HairPackFileEntry>, List<File>>>()
+        var tempNumber = 0
+        if (singleToCopy.isNotEmpty() || groupsToCopy.isNotEmpty()) tempFolder.mkdirs()
+
+        for (entry in singleToCopy) {
+            val temp = File(tempFolder, "${tempNumber++}.tmp")
             try {
                 copyChecked(entry, temp)
-                incoming[entry] = temp
+                incomingSingles[entry] = temp
             }
             catch (e: Exception) {
                 temp.delete()
                 logError("Cannot copy ${entry.path}", e)
             }
         }
+        for (entries in groupsToCopy) {
+            val temps = ArrayList<File>()
+            var ok = true
+            for (entry in entries) {
+                if (!ok) break
+                val temp = File(tempFolder, "${tempNumber++}.tmp")
+                try {
+                    copyChecked(entry, temp)
+                    temps += temp
+                }
+                catch (e: Exception) {
+                    temp.delete()
+                    ok = false
+                    logError("Cannot copy ${entry.path}", e)
+                }
+            }
+            if (ok) incomingGroups += entries to temps
+            else temps.forEach { it.delete() }
+        }
 
         // The index never claims a file that is about to change, even if this is interrupted.
-        val files = kept.associateTo(LinkedHashMap()) { it.path to MirroredFile(it.sha256, it.size) }
+        val files = LinkedHashMap<String, MirroredFile>()
+        files.putAll(kept)
         writeIndex(files)
         val deleted = deleteAllExcept(files.keys)
 
-        for ((entry, temp) in incoming) {
+        for ((entry, temp) in incomingSingles) {
             val target = File(folder, entry.path)
             target.parentFile?.mkdirs()
             if (temp.renameTo(target)) files[entry.path] = MirroredFile(entry.sha256, entry.size)
             else logError("Cannot rename the copy of ${entry.path}", null)
         }
+        for ((entries, temps) in incomingGroups) {
+            var renamed = 0
+            for ((entry, temp) in entries.zip(temps)) {
+                val target = File(folder, entry.path)
+                target.parentFile?.mkdirs()
+                if (temp.renameTo(target)) {
+                    renamed++
+                }
+                else {
+                    logError("Cannot rename the copy of ${entry.path}", null)
+                    break
+                }
+            }
+            if (renamed == entries.size) {
+                for (entry in entries) files[entry.path] = MirroredFile(entry.sha256, entry.size)
+            }
+            else {
+                // All or nothing: no file of the group may remain.
+                for (entry in entries) File(folder, entry.path).delete()
+                for (temp in temps) temp.delete()
+            }
+        }
         tempFolder.deleteRecursively()
         writeIndex(files)
 
-        return Result(files.size - kept.size, kept.size, deleted, list.files.size - files.size)
+        return Result(files.size - keptCount, keptCount, deleted, list.files.size - files.size)
     }
 
     private fun isCurrent(entry: HairPackFileEntry, index: MirrorIndex): Boolean {

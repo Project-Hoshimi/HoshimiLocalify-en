@@ -5,6 +5,7 @@ import android.content.Intent
 import android.util.Log
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import io.github.tokanada.hoshimi.localify.hairpacks.HairCatalog
 import io.github.tokanada.hoshimi.localify.hairpacks.HairPackFileList
 import io.github.tokanada.hoshimi.localify.hairpacks.HairPackStore
 import io.github.tokanada.hoshimi.localify.hookUtils.FilesChecker
@@ -199,7 +200,10 @@ fun <T> T.onClickStartGame(requestedPackage: String? = null) where T : Activity,
 private fun Activity.putHairPacks(intent: Intent, gamePackageName: String) {
     try {
         val store = HairPackStore(File(filesDir, HairPackStore.FOLDER_NAME))
-        val list = HairPackFileList.build(store.packs()) { pack, file ->
+        val catalog = assets.open(HairCatalog.ASSET_FILE).use { input ->
+            HairCatalog.parse(input.reader().readText())
+        }
+        val list = HairPackFileList.build(store.reconcileForLaunch(catalog), catalog) { pack, file ->
             val uri = FileProvider.getUriForFile(
                 this,
                 "${BuildConfig.APPLICATION_ID}.fileprovider",

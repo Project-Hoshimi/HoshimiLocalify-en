@@ -29,6 +29,15 @@ internal object HairPackTestData {
           {"asset":"tst-hair-30","character":"tst","nameEn":"","nameJa":"日本語","kind":"style"},
           {"asset":"tst-hair-31","character":"tst","nameEn":"","nameJa":"","kind":"style"},
           {"asset":"abc-hair-00","character":"abc","nameEn":"Plain","nameJa":"","kind":"style"}
+         ],
+         "outfits":[
+          {"id":"tst-cos-00","character":"tst","nameEn":"Shared","nameJa":"","body":"tst-cost-00","hair":"tst-hair-00","icon":"tst-cos-00","hairShared":true},
+          {"id":"tst-cos-01","character":"tst","nameEn":"Own","nameJa":"","body":"tst-cost-00","hair":"tst-hair-10","icon":"tst-cos-icon-01","bodyShared":true},
+          {"id":"tst-cos-02","character":"tst","nameEn":"Dup","nameJa":"","body":"tst-cost-00","hair":"tst-hair-20","icon":"tst-cos-02"},
+          {"id":"tst-cos-03","character":"tst","nameEn":"Dup","nameJa":"","body":"tst-cost-00","hair":"tst-hair-21","icon":"tst-cos-03"},
+          {"id":"tst-cos-04","character":"tst","nameEn":"","nameJa":"日本語","body":"tst-cost-00","hair":"tst-hair-30","icon":"tst-cos-04"},
+          {"id":"tst-cos-05","character":"tst","nameEn":"","nameJa":"","body":"tst-cost-00","hair":"tst-hair-31","icon":"tst-cos-05"},
+          {"id":"abc-cos-00","character":"abc","nameEn":"Other","nameJa":"","body":"abc-cost-00","hair":"abc-hair-00","icon":"abc-cos-00"}
          ]}
         """
     )
@@ -69,9 +78,22 @@ internal object HairPackTestData {
         """{"id":"$id","name":"Name $id","role":"$role","file":"$file"""" +
             (if (icon) ""","icon":"icons/$id.png"""" else "") + "}"
 
+    fun chibiJson(target: String = "tst-hair-00", texture: String = "chibi/tex.unity3d",
+                  atlas: String = "chibi/atlas.unity3d", skeleton: String = "chibi/skel.unity3d") =
+        """{"target":"$target","texture":"$texture","atlas":"$atlas","skeleton":"$skeleton"}"""
+
     fun packJson(vararg models: String, id: String = "pack", character: String = "tst", version: Int = 1,
-                 name: String = "Pack $id") =
-        """{"formatVersion":$version,"id":"$id","name":"$name","character":"$character","models":[${models.joinToString(",")}]}"""
+                 name: String = "Pack $id", type: String? = null, chibi: String? = null): String {
+        val parts = ArrayList<String>()
+        parts += "\"formatVersion\":$version"
+        parts += "\"id\":\"$id\""
+        parts += "\"name\":\"$name\""
+        parts += "\"character\":\"$character\""
+        parts += "\"models\":[${models.joinToString(",")}]"
+        if (type != null) parts += "\"type\":\"$type\""
+        if (chibi != null) parts += "\"chibi\":$chibi"
+        return "{" + parts.joinToString(",") + "}"
+    }
 
     fun zip(vararg entries: Pair<String, ByteArray>): ByteArray {
         val out = ByteArrayOutputStream()
@@ -97,6 +119,64 @@ internal object HairPackTestData {
             "icons/$mainId.png" to png(8, 8),
             *accessoryIds.map { "models/$it.unity3d" to model("$content $it") }.toTypedArray()
         )
+    }
+
+    fun outfitPack(id: String = "pack", content: String = id, hair: Boolean = true, icon: Boolean = true,
+                   bodyId: String = "body", hairId: String = "hair", name: String = "Pack $id"): ByteArray {
+        val models = ArrayList<String>()
+        models += modelJson(bodyId, "body", icon = icon, file = "models/$bodyId.unity3d")
+        if (hair) models += modelJson(hairId, "hair", file = "models/$hairId.unity3d")
+        val json = packJson(*models.toTypedArray(), id = id, name = name, version = 2, type = "outfit")
+        val entries = ArrayList<Pair<String, ByteArray>>()
+        entries += "pack.json" to json.toByteArray()
+        entries += "models/$bodyId.unity3d" to model("$content body")
+        if (icon) entries += "icons/$bodyId.png" to png(8, 8)
+        if (hair) entries += "models/$hairId.unity3d" to model("$content hair")
+        return zip(*entries.toTypedArray())
+    }
+
+    /** A format 2 hair pack with one main model and an optional chibi. */
+    fun chibiPack(id: String = "pack", content: String = id, target: String = "tst-hair-00",
+                  withChibi: Boolean = true, name: String = "Pack $id"): ByteArray {
+        val main = modelJson("main", "main")
+        val json = packJson(main, id = id, name = name, version = 2, type = "hair",
+            chibi = if (withChibi) chibiJson(target) else null)
+        val entries = arrayListOf(
+            "pack.json" to json.toByteArray(),
+            "models/main.unity3d" to model("$content main")
+        )
+        if (withChibi) {
+            entries += "chibi/tex.unity3d" to model("$content chibi texture")
+            entries += "chibi/atlas.unity3d" to model("$content chibi atlas")
+            entries += "chibi/skel.unity3d" to model("$content chibi skeleton")
+        }
+        return zip(*entries.toTypedArray())
+    }
+
+    fun installedChibi(id: String = "pack", target: String = "tst-hair-00", chibiTarget: String = target,
+                       enabled: Boolean = false): InstalledHairPack {
+        fun file(name: String, content: String) =
+            HairPackFile(name, sha256("$id/$content".toByteArray()), 10)
+        return installed(id, mapOf(target to "main"), target, enabled).copy(
+            type = HairPackType.HAIR,
+            chibi = InstalledHairChibi(
+                chibiTarget,
+                file("chibi_texture.unity3d", "texture"),
+                file("chibi_atlas.unity3d", "atlas"),
+                file("chibi_skeleton.unity3d", "skeleton")
+            )
+        )
+    }
+
+    fun installedOutfit(id: String = "pack", target: String? = "tst-cos-00", enabled: Boolean = false,
+                        hair: Boolean = true): InstalledHairPack {
+        fun file(name: String) = HairPackFile(name, sha256("$id/$name".toByteArray()), 10)
+        val models = arrayListOf(
+            InstalledHairModel("body", "Body", HairModelRole.BODY, file("body.unity3d"), file("body.png"))
+        )
+        if (hair) models += InstalledHairModel("hair", "Hair", HairModelRole.HAIR, file("hair.unity3d"))
+        return InstalledHairPack(id, "Pack $id", null, "tst", "$id-folder", models, enabled, target,
+            emptyMap(), HairPackType.OUTFIT, null)
     }
 
     fun installed(id: String, slots: Map<String, String> = emptyMap(), target: String? = slots.keys.firstOrNull(),

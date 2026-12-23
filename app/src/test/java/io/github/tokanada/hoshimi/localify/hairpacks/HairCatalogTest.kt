@@ -35,6 +35,45 @@ class HairCatalogTest {
     }
 
     @Test
+    fun outfitsAreListedAndLookedUpPerCharacter() {
+        assertEquals(listOf("tst-cos-00", "tst-cos-01", "tst-cos-02", "tst-cos-03", "tst-cos-04", "tst-cos-05"),
+            catalog.outfits("tst").map { it.id })
+        assertEquals(listOf("abc-cos-00"), catalog.outfits("abc").map { it.id })
+        assertTrue(catalog.outfits("xxx").isEmpty())
+        assertEquals("Shared", catalog.outfit("tst", "tst-cos-00")?.nameEn)
+        assertTrue(catalog.outfit("tst", "tst-cos-00")!!.hairShared)
+        assertTrue(catalog.outfit("tst", "tst-cos-01")!!.bodyShared)
+        assertFalse(catalog.outfit("tst", "tst-cos-02")!!.bodyShared)
+        assertFalse(catalog.outfit("tst", "tst-cos-02")!!.hairShared)
+        assertNull(catalog.outfit("tst", "abc-cos-00"))
+        assertNull(catalog.outfit("tst", "tst-hair-00"))
+        assertNull(catalog.outfit("tst", null))
+    }
+
+    @Test
+    fun outfitLabelsFallBackAndShowTheIdForRepeatedNames() {
+        assertEquals("Shared", catalog.label("tst-cos-00"))
+        assertEquals("Dup (tst-cos-02)", catalog.label("tst-cos-02"))
+        assertEquals("Dup (tst-cos-03)", catalog.label("tst-cos-03"))
+        assertEquals("日本語", catalog.label("tst-cos-04"))
+        assertEquals("tst-cos-05", catalog.label("tst-cos-05"))
+    }
+
+    @Test
+    fun catalogWithoutOutfitsHasNoOutfits() {
+        val old = HairCatalog.parse(
+            """
+            {"formatVersion":1,
+             "characters":[{"code":"tst","nameEn":"Test","nameJa":""}],
+             "hairs":[{"asset":"tst-hair-00","character":"tst","nameEn":"Plain","nameJa":"","kind":"style"}]}
+            """
+        )
+        assertTrue(old.outfits("tst").isEmpty())
+        assertNull(old.outfit("tst", "tst-cos-00"))
+        assertEquals("Plain", old.label("tst-hair-00"))
+    }
+
+    @Test
     fun shippedCatalogIsUsable() {
         val file = File("src/main/assets/${HairCatalog.ASSET_FILE}")
         val shipped = HairCatalog.parse(file.readText())
