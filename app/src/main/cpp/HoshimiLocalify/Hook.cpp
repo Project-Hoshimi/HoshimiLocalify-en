@@ -8054,8 +8054,9 @@ namespace HoshimiLocal::HookMain {
     // for the rest of the process, so official and replaced parts are never mixed when files appear
     // later. A disabled chibi never logs again.
     namespace ChibiReplace {
+        enum class Decision { Checking, Off, On };
         std::mutex mutex{};
-        std::unordered_map<std::string, bool> decisions{};
+        std::unordered_map<std::string, Decision> decisions{};
 
         bool CanOpenAll(const std::string& chibi) {
             for (const auto part : chibiParts) {
@@ -8074,23 +8075,39 @@ namespace HoshimiLocal::HookMain {
         }
 
         bool IsEnabled(const ChibiBundleName& name) {
-            std::lock_guard lock(mutex);
+            std::unique_lock lock(mutex);
             const auto iter = decisions.find(name.chibi);
-            if (iter != decisions.end()) return iter->second;
+            if (iter != decisions.end()) {
+                // Requested again while its files are being opened below: they cannot be used for
+                // this request, so the original is used for all three.
+                if (iter->second == Decision::Checking) iter->second = Decision::Off;
+                return iter->second == Decision::On;
+            }
             const bool exist = std::all_of(std::begin(chibiParts), std::end(chibiParts),
                     [&](std::string_view part) {
                         std::error_code error;
                         return std::filesystem::is_regular_file(Local::GetBasePath() / "models" /
                                 (name.chibi + std::string(part) + ".unity3d"), error);
                     });
-            const bool enabled = exist && (!name.isCostume || CanOpenAll(name.chibi));
-            decisions.emplace(name.chibi, enabled);
-            return enabled;
+            if (!exist || !name.isCostume) {
+                decisions.emplace(name.chibi, exist ? Decision::On : Decision::Off);
+                return exist;
+            }
+
+            // Unity may run callbacks that request another chibi, so open the files without the lock.
+            decisions.emplace(name.chibi, Decision::Checking);
+            lock.unlock();
+            const bool canOpenAll = CanOpenAll(name.chibi);
+            lock.lock();
+            // Keep a decision made in the meantime.
+            auto& decision = decisions.at(name.chibi);
+            if (decision == Decision::Checking) decision = canOpenAll ? Decision::On : Decision::Off;
+            return decision == Decision::On;
         }
 
         void SetDisabled(const ChibiBundleName& name) {
             std::lock_guard lock(mutex);
-            decisions.insert_or_assign(name.chibi, false);
+            decisions.insert_or_assign(name.chibi, Decision::Off);
         }
     }
 
