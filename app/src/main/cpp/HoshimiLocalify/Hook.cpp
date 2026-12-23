@@ -649,6 +649,7 @@ namespace HoshimiLocal::HookMain {
 
     void UpdatePhoneSubtitleOverlay();
     void UpdateTalkHistoryTitleMarquees();
+    bool SetObjectName(void* obj, const std::string& name);
 
     DEFINE_HOOK(void, EndCameraRendering, (void* ctx, void* camera, void* method)) {
         EndCameraRendering_Orig(ctx, camera, method);
@@ -745,6 +746,11 @@ namespace HoshimiLocal::HookMain {
 
             if (!result && !realName.empty()) {
                 Log::ErrorFmt("[ModelReplace] asset %s: loading %s returned null", name.c_str(), realName.c_str());
+            }
+            // The game reads the character code from the body's object name, and story photos are
+            // uploaded with that character. Give a body built for another outfit the requested name.
+            if (result && !realName.empty() && name.ends_with("_body") && !SetObjectName(result, name)) {
+                Log::ErrorFmt("[ModelReplace] asset %s: failed to rename %s", name.c_str(), realName.c_str());
             }
 
             if (Config::debugImageResourceLog) {
@@ -7012,6 +7018,24 @@ namespace HoshimiLocal::HookMain {
         return nullptr;
     }
 
+    // Returns nullptr when Object.set_name cannot be used.
+    UnityResolve::Method* GetObjectSetNameMethod() {
+        static auto set_name = Il2cppUtils::GetMethod("UnityEngine.CoreModule.dll", "UnityEngine", "Object", "set_name",
+                                                      {"System.String"});
+        return set_name && set_name->address ? set_name : nullptr;
+    }
+
+    bool SetObjectName(void* obj, const std::string& name) {
+        const auto set_name = GetObjectSetNameMethod();
+        if (!set_name || !IsUnityObjectAlive(obj)) return false;
+        const auto nameStr = Il2cppString::New(name);
+        if (!nameStr) return false;
+        void* args[] = {nameStr};
+        void* exception = nullptr;
+        UnityResolve::Invoke<void*>("il2cpp_runtime_invoke", set_name->address, obj, args, &exception);
+        return !exception;
+    }
+
     std::string GetObjectName(void* obj) {
         if (!obj) return "";
         static auto is_native_object_alive = Il2cppUtils::GetMethod(
@@ -7950,6 +7974,12 @@ namespace HoshimiLocal::HookMain {
         if (!ReadModelAssetName(GetAllAssetNames(bundle), modelPart, &assetPath, &failure)) {
             Unload(bundle, true);
             Log::ErrorFmt("[ModelReplace] %s: %s, using original", name.c_str(), failure.c_str());
+            return useOriginal();
+        }
+        // A body with another name is renamed once it is loaded (see AssetBundleRequest_GetResult).
+        if (modelPart == "body" && assetPath != requestedAsset && !GetObjectSetNameMethod()) {
+            Unload(bundle, true);
+            Log::ErrorFmt("[ModelReplace] %s: Object.set_name not found, using original", name.c_str());
             return useOriginal();
         }
         // Set before onComplete: the game may ask for the asset from inside the callback.
