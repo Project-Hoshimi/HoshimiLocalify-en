@@ -145,11 +145,19 @@ data class HairPackFileList(
             catalog: HairCatalog,
             uriFor: (InstalledHairPack, HairPackFile) -> String
         ): HairPackFileList {
-            val files = packs.filter { it.enabled }.flatMap { pack ->
-                outputs(pack, catalog).map { output ->
+            val files = ArrayList<HairPackFileEntry>()
+            val claimed = HashSet<String>()
+            for (pack in packs) {
+                if (!pack.enabled) continue
+                val outputs = outputs(pack, catalog)
+                val paths = outputs.mapTo(HashSet()) { it.path }
+                // A pack that conflicts with an earlier one contributes no files at all.
+                if (paths.size != outputs.size || paths.any { it in claimed }) continue
+                for (output in outputs) {
                     val file = output.file
-                    HairPackFileEntry(output.path, file.sha256, file.size, uriFor(pack, file))
+                    files += HairPackFileEntry(output.path, file.sha256, file.size, uriFor(pack, file))
                 }
+                claimed += paths
             }
             return HairPackFileList(files = files)
         }

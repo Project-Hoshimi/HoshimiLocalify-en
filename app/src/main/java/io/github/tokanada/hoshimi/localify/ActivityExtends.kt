@@ -203,7 +203,7 @@ private fun Activity.putHairPacks(intent: Intent, gamePackageName: String) {
         val catalog = assets.open(HairCatalog.ASSET_FILE).use { input ->
             HairCatalog.parse(input.reader().readText())
         }
-        val list = HairPackFileList.build(store.packs(), catalog) { pack, file ->
+        val list = HairPackFileList.build(store.reconcileForLaunch(catalog), catalog) { pack, file ->
             val uri = FileProvider.getUriForFile(
                 this,
                 "${BuildConfig.APPLICATION_ID}.fileprovider",

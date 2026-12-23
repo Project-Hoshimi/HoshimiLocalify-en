@@ -366,6 +366,30 @@ class HairPackStoreTest {
     }
 
     @Test
+    fun reconcileForLaunchUsesCleanedPacksWhenSavingFails() {
+        install(simplePack("a"))
+        store.assign("a", "tst-hair-10", mapOf("tst-hair-10" to "main"), catalog)
+        store.setEnabled("a", true, catalog)
+        val changed = HairCatalog.parse("""{"formatVersion":1,"characters":[{"code":"tst"}],"hairs":[]}""")
+        // Make writing the index fail.
+        File(root, "index.json.tmp").mkdirs()
+
+        val packs = store.reconcileForLaunch(changed)
+        val cleaned = packs.single()
+        assertEquals("a", cleaned.id)
+        assertFalse(cleaned.enabled)
+        assertNull(cleaned.target)
+        assertTrue(cleaned.slots.isEmpty())
+
+        // The old state is still on disk, but the cleaned packs were used for the list.
+        val onDisk = store.packs().single()
+        assertTrue(onDisk.enabled)
+        assertEquals("tst-hair-10", onDisk.target)
+        assertTrue(HairPackFileList.build(packs, changed) { _, _ -> "content://authority/x" }.files.isEmpty())
+        assertEquals(packs, HairPackStore(root).reconcileForLaunch(changed))
+    }
+
+    @Test
     fun replacingWithAnInvalidAssignmentSwitchesThePackOff() {
         install(simplePack("a"))
         store.assign("a", "tst-hair-00", mapOf("tst-hair-00" to "main"), catalog)

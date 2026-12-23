@@ -29,6 +29,29 @@ class HairPackStore(private val root: File) {
      * its assignment. Saves when anything changed.
      */
     fun reconcile(catalog: HairCatalog): Boolean = synchronized(LOCK) {
+        val (packs, changed) = reconcileLocked(catalog)
+        if (changed) writePacks(packs)
+        changed
+    }
+
+    /**
+     * Reconciles like [reconcile] and returns the packs to use, saving them when they changed.
+     * When they cannot be saved, the cleaned packs are still returned for this launch.
+     */
+    fun reconcileForLaunch(catalog: HairCatalog): List<InstalledHairPack> = synchronized(LOCK) {
+        val (packs, changed) = reconcileLocked(catalog)
+        if (changed) {
+            try {
+                writePacks(packs)
+            }
+            catch (_: Exception) {
+                // The cleaned packs are still used for this launch even though they were not saved.
+            }
+        }
+        packs
+    }
+
+    private fun reconcileLocked(catalog: HairCatalog): Pair<List<InstalledHairPack>, Boolean> {
         val packs = readIndex().packs
         val claimed = HashSet<String>()
         var changed = false
@@ -49,8 +72,7 @@ class HairPackStore(private val root: File) {
             if (result != pack) changed = true
             result
         }
-        if (changed) writePacks(updated)
-        changed
+        return updated to changed
     }
 
     /** Moves an unreadable index aside so that the feature can be used again, starting empty. */

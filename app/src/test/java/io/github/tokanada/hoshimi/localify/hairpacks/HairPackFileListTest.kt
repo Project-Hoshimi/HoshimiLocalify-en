@@ -36,6 +36,25 @@ class HairPackFileListTest {
     }
 
     @Test
+    fun duplicatePathKeepsFirstEnabledPackAndDropsTheLaterPack() {
+        val first = installed("a", mapOf("tst-hair-10" to "main", "tst-hair-11" to "acc-1"), enabled = true)
+        val second = installed("b", mapOf("tst-hair-10" to "main", "tst-hair-12" to "acc-2"), enabled = true)
+        val uriPacks = ArrayList<String>()
+        val list = HairPackFileList.build(listOf(first, second), catalog) { pack, file ->
+            uriPacks += pack.id
+            "content://$authority/files/hair_packs/${pack.dir}/${file.name}"
+        }
+        assertEquals(
+            listOf("mdl_chr_tst-hair-10_hair.unity3d", "icons/img_hair_thumb_tst-hair-10.png",
+                "mdl_chr_tst-hair-11_hair.unity3d"),
+            list.files.map { it.path }
+        )
+        assertEquals(listOf("a", "a", "a"), uriPacks)
+        assertTrue(list.files.none { it.path.contains("tst-hair-12") })
+        assertEquals(list, HairPackFileList.parse(list.toJson(), authority))
+    }
+
+    @Test
     fun noEnabledPackGivesAnEmptyList() {
         val list = HairPackFileList.build(listOf(installed("a")), catalog) { _, _ -> "" }
         assertEquals("""{"formatVersion":1,"files":[]}""", list.toJson())
