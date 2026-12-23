@@ -154,9 +154,8 @@
     <string name="hair_packs_notice">Changes appear only on this phone, after a full restart of the game. Photos taken in the game are uploaded as pictures and would show the custom hair or outfit.</string>
     <string name="hair_pack_import">Import pack</string>
     <string name="hair_pack_importing">Importing</string>
-    <string name="hair_pack_heading">%1$s · %2$s</string>
-    <string name="hair_pack_type_hair">Hair</string>
-    <string name="hair_pack_type_outfit">Outfit</string>
+    <string name="hair_pack_category_hair">Hairstyles</string>
+    <string name="hair_pack_category_outfit">Outfits</string>
     <string name="hair_pack_author">by %1$s</string>
     <string name="hair_pack_no_target">Nothing chosen yet. Tap Change to choose what it replaces.</string>
     <string name="hair_pack_replaces">Replaces:</string>

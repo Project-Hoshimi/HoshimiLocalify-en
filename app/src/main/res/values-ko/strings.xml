@@ -154,9 +154,8 @@
     <string name="hair_packs_notice">변경 사항은 이 휴대폰에서만, 게임을 완전히 재시작한 후에 표시됩니다. 단, 게임에서 촬영한 사진은 이미지로 업로드되므로 커스텀 헤어나 의상이 보일 수 있습니다.</string>
     <string name="hair_pack_import">팩 가져오기</string>
     <string name="hair_pack_importing">가져오는 중</string>
-    <string name="hair_pack_heading">%1$s · %2$s</string>
-    <string name="hair_pack_type_hair">헤어</string>
-    <string name="hair_pack_type_outfit">의상</string>
+    <string name="hair_pack_category_hair">헤어스타일</string>
+    <string name="hair_pack_category_outfit">의상</string>
     <string name="hair_pack_author">제작: %1$s</string>
     <string name="hair_pack_no_target">아직 선택되지 않았습니다. 변경을 눌러 교체할 대상을 선택하세요.</string>
     <string name="hair_pack_replaces">교체 대상:</string>

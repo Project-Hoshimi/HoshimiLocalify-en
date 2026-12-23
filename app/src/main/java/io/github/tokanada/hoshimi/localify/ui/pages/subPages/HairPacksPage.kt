@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -38,6 +39,7 @@ import io.github.tokanada.hoshimi.localify.hairpacks.HairPackViewModel
 import io.github.tokanada.hoshimi.localify.hairpacks.HairPacksUiState
 import io.github.tokanada.hoshimi.localify.hairpacks.HairModelRole
 import io.github.tokanada.hoshimi.localify.hairpacks.HairPackRules
+import io.github.tokanada.hoshimi.localify.hairpacks.HairPackType
 import io.github.tokanada.hoshimi.localify.hairpacks.InstalledHairModel
 import io.github.tokanada.hoshimi.localify.hairpacks.InstalledHairPack
 import io.github.tokanada.hoshimi.localify.ui.components.IPButton
@@ -76,6 +78,9 @@ fun HairPacksPage(modifier: Modifier = Modifier,
         onRemove = { viewModel.showDialog(HairPackDialog.ConfirmRemove(it)) })
 }
 
+/** The pack list split into the Hairstyles and Outfits categories, in this order. */
+private val PACK_CATEGORIES = listOf(HairPackType.HAIR, HairPackType.OUTFIT)
+
 @Composable
 private fun HairPacksContent(modifier: Modifier,
                              state: HairPacksUiState,
@@ -113,13 +118,29 @@ private fun HairPacksContent(modifier: Modifier,
             Spacer(Modifier.height(6.dp))
         }
 
-        items(state.packs, key = { it.id }) { pack ->
-            HairPackItem(modifier, pack, state.catalog, !state.busy, iconFile(pack),
-                onEnabledChange = { onEnabledChange(pack, it) },
-                onChange = { onChange(pack) },
-                onRemove = { onRemove(pack) })
+        PACK_CATEGORIES.forEach { type ->
+            val packs = state.packs.filter { it.type == type }
+            if (packs.isNotEmpty()) {
+                item(key = "category-$type") {
+                    Text(text = stringResource(
+                            if (type == HairPackType.OUTFIT) R.string.hair_pack_category_outfit
+                            else R.string.hair_pack_category_hair),
+                        fontSize = 18.sp,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.fillMaxWidth())
 
-            Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(4.dp))
+                }
+
+                items(packs, key = { it.id }) { pack ->
+                    HairPackItem(modifier, pack, state.catalog, !state.busy, iconFile(pack),
+                        onEnabledChange = { onEnabledChange(pack, it) },
+                        onChange = { onChange(pack) },
+                        onRemove = { onRemove(pack) })
+
+                    Spacer(Modifier.height(6.dp))
+                }
+            }
         }
 
         item {
@@ -137,9 +158,7 @@ private fun HairPackItem(modifier: Modifier,
                          onEnabledChange: (Boolean) -> Unit,
                          onChange: () -> Unit,
                          onRemove: () -> Unit) {
-    val type = stringResource(if (pack.isOutfit) R.string.hair_pack_type_outfit else R.string.hair_pack_type_hair)
-    IPGroupBox(modifier, stringResource(R.string.hair_pack_heading,
-        catalog?.characterName(pack.character) ?: pack.character, type)) {
+    IPGroupBox(modifier, catalog?.characterName(pack.character) ?: pack.character) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
@@ -269,10 +288,18 @@ internal fun accessoriesDiffer(pack: InstalledHairPack,
 @Composable
 fun HairPacksPagePreview() {
     val file = HairPackFile("example.unity3d", "", 1)
-    val pack = InstalledHairPack(
+    val hairPack = InstalledHairPack(
         id = "example", name = "Example pack", author = "Someone", character = "smr", dir = "",
         models = listOf(InstalledHairModel("example", "Example", HairModelRole.MAIN, file)),
         target = "smr-hair-00", slots = mapOf("smr-hair-00" to "example")
     )
-    HairPacksContent(Modifier, HairPacksUiState(packs = listOf(pack), importing = true), 120.dp, 1080.dp)
+    val outfitPack = InstalledHairPack(
+        id = "outfit-example", name = "Example outfit", author = "Someone", character = "smr",
+        dir = "", models = listOf(InstalledHairModel("body", "Example body",
+            HairModelRole.BODY, file)),
+        type = HairPackType.OUTFIT, target = "smr-costume-00"
+    )
+    HairPacksContent(Modifier,
+        HairPacksUiState(packs = listOf(hairPack, outfitPack), importing = true),
+        120.dp, 1080.dp)
 }
