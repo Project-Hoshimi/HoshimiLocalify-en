@@ -29,13 +29,20 @@ object HairPackReceiver {
      * list arrives, so that one only asks for a restart. Without the extra the current files stay.
      */
     @Synchronized
-    fun onIntent(context: Context, intent: Intent?) {
+    fun onIntent(context: Context, intent: Intent?, iprConfigReady: Boolean = true) {
         try {
             val extra = intent?.getStringExtra(HairPackFileList.EXTRA_NAME) ?: return
             if (extra == lastExtra) return
-            lastExtra = extra
 
             val list = HairPackFileList.parse(extra, AUTHORITY)
+
+            if (!iprConfigReady) {
+                // Not ready yet; defer — will be retried by the next onIntent or onResume.
+                Log.i(TAG, "[HairPacks] IPR config not ready; deferring hair pack mirror")
+                return
+            }
+
+            lastExtra = extra
             val applied = appliedContent
             if (applied == null) {
                 appliedContent = list.contentKey

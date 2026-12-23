@@ -186,7 +186,13 @@ fun <T> T.onClickStartGame(requestedPackage: String? = null) where T : Activity,
 
     putHairPacks(intent, gamePackageName)
 
-    startActivity(intent)
+    try {
+        startActivity(intent)
+    }
+    catch (e: Exception) {
+        Log.e(TAG, "Failed to start game activity", e)
+        Toast.makeText(this, "Failed to start game: ${e.message}", Toast.LENGTH_LONG).show()
+    }
 }
 
 /** Tells the game which hair pack files to use and lets it read exactly those files. */

@@ -69,4 +69,12 @@ class HairPackFileListTest {
             HairPackFileList.parse("""{"formatVersion":2,"files":[]}""", authority)
         }
     }
+
+    @Test
+    fun rejectsMoreThan200Files() {
+        val files = (1..201).map { i -> valid.copy(path = "mdl_chr_tst-hair-${i.toString().padStart(3, '0')}_hair.unity3d") }
+        assertThrows(IllegalArgumentException::class.java) { parse(*files.toTypedArray()) }
+        val exact = (1..200).map { i -> valid.copy(path = "mdl_chr_tst-hair-${i.toString().padStart(3, '0')}_hair.unity3d") }
+        parse(*exact.toTypedArray())
+    }
 }

@@ -324,7 +324,6 @@ class HoshimiHookMain : IXposedHookLoadPackage, IXposedHookZygoteInit {
 
     fun initIprConfig(activity: Activity) {
         val intent = activity.intent
-        if (mainProcess) HairPackReceiver.onIntent(activity, intent)
         val iprData = intent.getStringExtra("iprData")
         val programData = intent.getStringExtra("localData")
         if (iprData != null) {
@@ -426,6 +425,10 @@ class HoshimiHookMain : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     }
                 }
             }
+
+            // All FilesChecker.initAndCheck calls are done; safe to mirror hair packs now.
+            iprConfigReady = true
+            if (mainProcess) HairPackReceiver.onIntent(activity, activity.intent, true)
 
             loadConfig(effectiveIprData)
             if (initConfig != null) NotificationLocalizer.updateConfig(activity, initConfig)

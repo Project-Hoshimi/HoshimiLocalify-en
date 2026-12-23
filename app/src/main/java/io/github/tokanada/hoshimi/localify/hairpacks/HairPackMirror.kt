@@ -35,7 +35,13 @@ class HairPackMirror(
      * a bundle twice. A file that cannot be copied is left out (the game uses the original hair).
      */
     fun apply(list: HairPackFileList): Result {
-        if (!folder.isDirectory && !folder.mkdirs()) throw IOException("Cannot create ${folder.path}")
+        if (list.files.isEmpty()) {
+            // Empty list: only remove files if the folder already exists (do not create it).
+            if (!folder.isDirectory) return Result(0, 0, 0, 0)
+        }
+        else {
+            if (!folder.isDirectory && !folder.mkdirs()) throw IOException("Cannot create ${folder.path}")
+        }
         tempFolder.deleteRecursively()
 
         val oldIndex = readIndex()
