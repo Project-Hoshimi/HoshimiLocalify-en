@@ -10,7 +10,7 @@ A pack replaces an existing hairstyle or an existing outfit. It cannot add a new
 
 There are two pack types:
 
-- **Hair pack** (`"type": "hair"`): replaces a hairstyle (a style hair or a costume hair). It has one main model and any number of accessory versions. It may also have a chibi.
+- **Hair pack** (`"type": "hair"`): replaces a hairstyle (a style hair or a costume hair). It has one main model and any number of accessory versions, within the zip's limit of 64 entries. It may also have a chibi.
 - **Outfit pack** (`"type": "outfit"`): replaces an outfit. It has one body model and an optional hair model. It cannot have a chibi.
 
 Both types can carry icons.
@@ -289,6 +289,7 @@ For a hair pack, the target list shows the character's styles first, then the ch
 - With accessory slots: the chosen hairstyle gets the pack's main model. The style's accessory slots are filled with the pack's accessory models in pack order. Extra accessory slots stay original. Extra accessory models are unused. The user can reassign each accessory slot to another accessory model of the pack or back to Original. The main model cannot be put on an accessory slot. A model can be used on only one slot at a time.
 - With no accessory slots: the app shows the target's model choice from all models in the pack. Any model in the pack can be chosen for the hairstyle. Usually this is the main model.
 - In both cases the pack must have at least one model and the chosen target must have a model.
+- Several costumes can share one costume hair. Replacing it changes the hair of all of them.
 
 For an outfit pack, the target list shows the character's outfits. The body model always goes on the outfit's body asset. The hair model is optional.
 
@@ -322,9 +323,13 @@ When a pack with an installed ID is imported again, the app asks before replacin
 - If the kept assignment is no longer valid, the target and slots are cleared and the pack is switched off.
 - If the kept assignment conflicts with an enabled pack, the assignment is kept but the pack is switched off.
 
+For updates of a hair pack, keep the model IDs the same, above all the main model's. If the model used on the target hairstyle is gone, the target and slots are cleared and the pack is switched off. If an accessory model is gone, its slot goes back to Original. Outfit packs keep their target even if the model IDs change.
+
 ### File limit sent to the game
 
-The app sends a file list to the game. The game accepts at most **200** files in that list. Each game path is at most **128** characters. These limits concern the generated game list, not zip names. If you enable many packs, keep the total under the limit.
+The app sends a file list to the game. The game accepts at most **200** files in that list. Each game path is at most **128** characters. These limits concern the generated game list, not zip names. Models, icons, and active chibi files of all enabled packs count.
+
+If there are more than 200 files, the app sends no list and shows: "Too many pack files". The game then keeps the packs it had before. Switch some packs off to get under the limit.
 
 ## 7. Making the model files
 
@@ -358,7 +363,7 @@ Give each bundle its own internal name (CAB name). Do not reuse official interna
 
 One chibi covers the hairstyle and all its accessory versions, because the accessory versions are skins in the same skeleton.
 
-The three files are used together or not at all. The game checks that all three files exist for the asset. If one cannot be loaded, the game uses the original for that whole chibi (texture, atlas, and skeleton) for the rest of the game session.
+The three files belong together. If one is missing, the game uses the original chibi. If one cannot be loaded, the game uses the original files from then on, until it is restarted. Parts that were already loaded are not undone, so the chibi can look wrong until then.
 
 ## 9. Icons
 
@@ -370,48 +375,55 @@ Icons are PNG files within the limits in section 4: at most 2 MB, at most 1024 �
 
 ## 10. Testing on the phone
 
-1. Open the packs page in the app and import your zip.
-2. Tap Change and choose the hairstyle or outfit.
-3. Switch the pack on with Use this pack.
+1. Open the **Outfits** page in the app, tap **Import pack**, and choose your zip.
+2. Tap **Change** and choose the hairstyle or outfit.
+3. Switch the pack on with **Use this pack**.
 4. Fully close the game and reopen it.
 
-Check the hairstyle or outfit, its accessories, its chibi, and its icon in the game. Also open a photo capture screen and take a photo.
+Check the hairstyle or outfit, its accessories, its chibi, and its icon in the game.
 
-Problem messages shown by the app:
+Do not take photos in the game while testing on the official server. Photos are uploaded as pictures and would show the custom hair or outfit.
+
+Problem messages shown by the app are below. Words in angle brackets, such as &lt;file&gt; or &lt;pack&gt;, stand for the actual name.
 
 | Message | Likely cause |
 |---|---|
 | This file is not a zip file. | The file is empty, not a zip, or the import did not pick a zip. |
 | The zip file is damaged or uses unsafe file names. | The zip is truncated or damaged, or an entry name is not valid UTF-8. |
-| The pack contains an unsafe file path: %1$s | A zip entry or manifest path uses `..`, an absolute path, backslash, colon, or a control character. |
-| The pack uses this file more than once: %1$s | The same zip path appears twice, or a path is listed twice in `pack.json`. |
+| The pack contains an unsafe file path: &lt;file&gt; | A path inside the zip uses `..`, `.`, an empty segment, an absolute path, a backslash, a colon, or a control character. |
+| The pack uses this file more than once: &lt;file&gt; | The same zip path appears twice, or a path is listed twice in `pack.json`. |
 | The pack contains more than 64 files. | The zip has more than 64 entries, including folders. |
-| This file in the pack is too large: %1$s (models up to 32 MB, icons up to 2 MB) | A model is over 32 MB, a chibi file is over 8 MB, or an icon is over 2 MB. |
+| This file in the pack is too large: &lt;file&gt; (models up to 32 MB, icons up to 2 MB) | A model is over 32 MB, a chibi file is over 8 MB, an icon is over 2 MB, or `pack.json` is over 1 MB. |
 | The unpacked pack is larger than 200 MB. | All unpacked files together exceed 200 MB. |
 | This is not a pack: pack.json is missing. | `pack.json` is not at the zip root or has another name. |
-| The pack description (pack.json) is not valid. | `pack.json` is not valid JSON, misses a required field, has an unknown enum value, uses `type` or `chibi` in version 1, or misses `type` in version 2. |
+| The pack description (pack.json) is not valid. | `pack.json` is not valid UTF-8 JSON, misses a required field, has an unknown `type` or `role`, uses the role `body` or `hair` in a hair pack, uses `type` or `chibi` in version 1, or misses `type` in version 2. |
 | This pack was made for a newer app version. Update Hoshimi Localify. | `formatVersion` is not 1 or 2. |
-| The pack contains an invalid ID: "%1$s" | A pack or model ID does not match `[a-z0-9-]{1,64}`. |
-| Two models in the pack have the same ID: %1$s | Two models use the same `id`. |
-| The pack or one of its models has no name. | The pack name or a model name is missing or blank. |
-| The pack contains an invalid character code: "%1$s" | `character` does not match `[a-z]{2,8}`. |
-| This pack is for a character the app does not know: %1$s | `character` is not in `hair_catalog.json`. |
+| The pack contains an invalid ID: "&lt;ID&gt;" | A pack or model ID does not match `[a-z0-9-]{1,64}`. |
+| Two models in the pack have the same ID: &lt;ID&gt; | Two models use the same `id`. |
+| The pack or one of its models has no name. | The pack name or a model name is blank. |
+| The pack contains an invalid character code: "&lt;character&gt;" | `character` does not match `[a-z]{2,8}`. |
+| This pack is for a character the app does not know: &lt;character&gt; | `character` is not in `hair_catalog.json`. |
 | A pack must have exactly one main model. | A hair pack has zero or more than one `main` model. |
-| A file is missing from the pack: %1$s | A listed model, icon, or chibi file is not inside the zip. |
-| The pack contains a file that pack.json does not list: %1$s | The zip contains an extra file not used by `pack.json`. |
-| This file is not a Unity model: %1$s | A model or chibi file does not start with `UnityFS`. |
-| This icon is not a valid PNG of up to 1024 × 1024 pixels: %1$s | The icon is not a PNG, is larger than 1024 pixels in a dimension, or cannot be decoded. |
-| The pack contains the same model twice: %1$s | Two model or chibi files have identical content. |
-| The model "%1$s" is already installed with the pack "%2$s". The game cannot open the same model twice. Remove that pack first. | A model or chibi file has the same content as a file in another installed pack. |
-| "%1$s" is already replaced by the pack "%2$s". Switch that pack off or choose another target. | The pack cannot be switched on because another enabled pack replaces one of the same game files. |
+| A file is missing from the pack: &lt;file&gt; | A listed model, icon, or chibi file is not inside the zip. |
+| The pack contains a file that pack.json does not list: &lt;file&gt; | The zip contains an extra file not used by `pack.json`. |
+| This file is not a Unity model: &lt;file&gt; | A model or chibi file does not start with `UnityFS`. |
+| This icon is not a valid PNG of up to 1024 × 1024 pixels: &lt;file&gt; | The icon is not a PNG, is larger than 1024 pixels in a dimension, or cannot be decoded. |
+| The pack contains the same model twice: &lt;file&gt; | Two model or chibi files have identical content. |
+| The model "&lt;model&gt;" is already installed with the pack "&lt;pack&gt;". The game cannot open the same model twice. Remove that pack first. | A model or chibi file has the same content as a file in another installed pack. |
+| "&lt;target&gt;" is already replaced by the pack "&lt;pack&gt;". Switch that pack off or choose another target. | The pack cannot be switched on because another enabled pack replaces one of the same game files. |
 | Choose what this pack replaces first (Change). | The pack is switched on before choosing a target. |
 | Only hair packs can have a chibi. | An outfit pack has a `chibi` object. |
-| The chibi target is not a hairstyle of this character: %1$s | The chibi `target` is invalid, missing, or not a style/costume hair of the character. |
+| The chibi target is not a hairstyle of this character: &lt;target&gt; | The chibi `target` is invalid or not a style/costume hair of the character. |
 | An outfit pack must have one body model and at most one hair model, and no other models. | An outfit pack has wrong roles, zero or several body models, or several hair models. |
-| Only the body model of an outfit pack can have an icon: %1$s | The outfit pack's hair model has an icon. |
-| Something went wrong: %1$s | Another unexpected error, such as a storage problem. |
+| Only the body model of an outfit pack can have an icon: &lt;file&gt; | The outfit pack's hair model has an icon. |
+| Something went wrong: &lt;details&gt; | Another unexpected error, such as a storage problem. |
 
-Problems found only in the game are written to the phone's log with the tag `[ModelReplace]`. When the game cannot use a replacement model, it shows the original model.
+Problems found only in the game are written to the phone's log. Search it for these texts:
+
+- `[ModelReplace]` (log tag `HoshimiLocal-Native`): a model or chibi could not be used.
+- `[HairPacks]` (log tag `HoshimiLocalify`): the pack files could not be copied into the game.
+
+When the game cannot use a replacement model, it shows the original model.
 
 ## 11. Sharing
 
