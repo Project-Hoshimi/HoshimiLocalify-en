@@ -7522,8 +7522,56 @@ namespace HoshimiLocal::HookMain {
         return Local::GetResourceBytes(name + ".png", bytes) || Local::GetResourceBytes(name, bytes);
     }
 
+    // Hair pack icons (models/icons/<name>.png). They do not depend on Config::replaceImages and win
+    // over local-files images. They have their own caches and misses are never remembered, because
+    // the files are copied while the game is starting.
+    std::unordered_map<std::string, void*> hair_icon_sprite_cache;
+    std::unordered_map<std::string, void*> hair_icon_texture_cache;
+
+    // The icons folder exists only while an enabled hair pack has icons.
+    bool HasHairPackIcons() {
+        static const auto iconsPath = Local::GetBasePath() / "models" / "icons";
+        std::error_code error;
+        return std::filesystem::is_directory(iconsPath, error);
+    }
+
+    bool LoadHairPackIconBytes(const std::string& name, std::vector<uint8_t>* bytes) {
+        std::ifstream file(Local::GetBasePath() / "models" / "icons" / (name + ".png"), std::ios::binary);
+        if (!file.is_open()) return false;
+        bytes->assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+        return !file.bad() && !bytes->empty();
+    }
+
+    bool IsHairThumbName(const std::string& name) {
+        return name.starts_with("img_hair_thumb_") && name.find('/') == std::string::npos;
+    }
+
+    void* GetHairPackIconSprite(const std::string& name, void* originalSprite) {
+        if (!IsHairThumbName(name)) return nullptr;
+        if (auto cachedSprite = GetAliveCachedAsset(hair_icon_sprite_cache, name)) return cachedSprite;
+
+        std::vector<uint8_t> bytes;
+        if (!LoadHairPackIconBytes(name, &bytes)) return nullptr;
+        auto newSprite = CreateSpriteFromBytes(bytes, originalSprite);
+        if (newSprite) hair_icon_sprite_cache[name] = newSprite;
+        return newSprite;
+    }
+
+    void* GetHairPackIconTexture(const std::string& name) {
+        if (!IsHairThumbName(name)) return nullptr;
+        if (auto cachedTexture = GetAliveCachedAsset(hair_icon_texture_cache, name)) return cachedTexture;
+
+        std::vector<uint8_t> bytes;
+        if (!LoadHairPackIconBytes(name, &bytes)) return nullptr;
+        auto newTexture = CreateTextureFromBytes(bytes);
+        if (newTexture) hair_icon_texture_cache[name] = newTexture;
+        return newTexture;
+    }
+
     void* GetOrCreateReplacementSprite(const std::string& name, void* originalSprite, bool rememberMiss) {
         if (name.empty()) return nullptr;
+        if (auto iconSprite = GetHairPackIconSprite(name, originalSprite)) return iconSprite;
+        if (!Config::replaceImages) return nullptr;
         if (rememberMiss && sprite_negative_cache.contains(name)) return nullptr;
         if (auto cachedSprite = GetAliveCachedAsset(sprite_cache, name)) return cachedSprite;
 
@@ -7540,6 +7588,8 @@ namespace HoshimiLocal::HookMain {
 
     void* GetOrCreateReplacementTexture(const std::string& name, bool rememberMiss) {
         if (name.empty()) return nullptr;
+        if (auto iconTexture = GetHairPackIconTexture(name)) return iconTexture;
+        if (!Config::replaceImages) return nullptr;
         if (rememberMiss && sprite_negative_cache.contains(name)) return nullptr;
         if (auto cachedTexture = GetAliveCachedAsset(texture_cache, name)) return cachedTexture;
 
@@ -7556,7 +7606,7 @@ namespace HoshimiLocal::HookMain {
 
     DEFINE_HOOK(void, Graphic_OnEnable, (void* self)) {
         Graphic_OnEnable_Orig(self);
-        if (!Config::replaceImages) return;
+        if (!Config::replaceImages && !HasHairPackIcons()) return;
 
         auto klass = Il2cppUtils::get_class_from_instance(self);
         if (!klass) return;
@@ -7596,7 +7646,7 @@ namespace HoshimiLocal::HookMain {
 
     DEFINE_HOOK(void, Image_set_sprite, (void* self, void* value, void* method)) {
         if (applying_image_replacement) return Image_set_sprite_Orig(self, value, method);
-        if (!Config::replaceImages) return Image_set_sprite_Orig(self, value, method);
+        if (!Config::replaceImages && !HasHairPackIcons()) return Image_set_sprite_Orig(self, value, method);
         if (value) {
             std::string name = GetObjectName(value);
             if (!name.empty()) {
@@ -7616,7 +7666,7 @@ namespace HoshimiLocal::HookMain {
 
     DEFINE_HOOK(void, Image_set_overrideSprite, (void* self, void* value, void* method)) {
         if (applying_image_replacement) return Image_set_overrideSprite_Orig(self, value, method);
-        if (!Config::replaceImages) return Image_set_overrideSprite_Orig(self, value, method);
+        if (!Config::replaceImages && !HasHairPackIcons()) return Image_set_overrideSprite_Orig(self, value, method);
         if (value) {
             std::string name = GetObjectName(value);
             if (!name.empty()) {
@@ -7636,7 +7686,7 @@ namespace HoshimiLocal::HookMain {
 
     DEFINE_HOOK(void, RawImage_set_texture, (void* self, void* value, void* method)) {
         if (applying_image_replacement) return RawImage_set_texture_Orig(self, value, method);
-        if (!Config::replaceImages) return RawImage_set_texture_Orig(self, value, method);
+        if (!Config::replaceImages && !HasHairPackIcons()) return RawImage_set_texture_Orig(self, value, method);
         if (value) {
             std::string name = GetObjectName(value);
             if (!name.empty()) {
@@ -7749,6 +7799,15 @@ namespace HoshimiLocal::HookMain {
             OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
         };
 
+        // Read from models/ (not local-files/models) to avoid FilesChecker wiping.
+        const auto bundlePath = Local::GetBasePath() / "models" / name;
+        if (std::error_code error; !std::filesystem::is_regular_file(bundlePath, error)) {
+            if (Config::debugImageResourceLog) {
+                Log::DebugFmt("[ModelReplace] %s: no replacement at %s", name.c_str(), bundlePath.c_str());
+            }
+            return useOriginal();
+        }
+
         // Resolve and validate everything needed before loading so a loaded bundle is never leaked.
         if (!onComplete) {
             Log::ErrorFmt("[ModelReplace] %s: onComplete is null, using original", name.c_str());
@@ -7794,11 +7853,9 @@ namespace HoshimiLocal::HookMain {
         size_t fileSize = 0;
         std::string failure;
         try {
-            // Read from models/ (not local-files/models) to avoid FilesChecker wiping.
-            const auto bundlePath = Local::GetBasePath() / "models" / name;
             std::ifstream file(bundlePath, std::ios::binary);
             if (!file.is_open()) {
-                failure = "bundle not found at " + bundlePath.string();
+                failure = "cannot open bundle at " + bundlePath.string();
             } else {
                 file.seekg(0, std::ios::end);
                 const auto tmpFileSize = file.tellg();
@@ -11749,7 +11806,7 @@ namespace HoshimiLocal::HookMain {
                                                "OctoResourceLoader", "LoadFromCacheOrDownload",
                                                {"System.String", "System.Action<System.String,Octo.LoadError>", "Octo.OnDownloadProgress"}));
 
-        // Hard-coded model replacement hook.
+        // Hair pack models.
         {
             void* assetBundleLoaderAddr = Il2cppUtils::GetMethodPointer(
                     "Octo.dll", "Octo.Loader", "OctoAssetBundleLoader", "LoadFromCacheOrDownload",
