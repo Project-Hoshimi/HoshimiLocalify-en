@@ -676,7 +676,7 @@ namespace HoshimiLocal::HookMain {
         return Unity_set_targetFrameRate_Orig(configFps == 0 ? value: configFps);
     }
 
-    // Asset names inside replacement model bundles: requested name -> container path in the bundle.
+    // Asset names inside replacement model and costume chibi bundles: requested name -> container path in the bundle.
     // Holds only names that differ and whose latest load used a replacement bundle.
     namespace ModelReplaceNames {
         std::mutex mutex{};
@@ -7873,11 +7873,24 @@ namespace HoshimiLocal::HookMain {
         return {};
     }
 
-    // Reads the container path of the single model in a replacement bundle from the
-    // GetAllAssetNames result. The model must be the same part as the requested one.
-    // Returns false and sets failure when the bundle must not be used.
-    bool ReadModelAssetName(UnityResolve::UnityType::Array<Il2cppString*>* assetNames, std::string_view part,
-                            std::string* assetPath, std::string* failure) {
+    using GetAllAssetNames_t = UnityResolve::UnityType::Array<Il2cppString*>* (*)(void*);
+    GetAllAssetNames_t GetAllAssetNamesIcall() {
+        static auto icall = reinterpret_cast<GetAllAssetNames_t>(
+                Il2cppUtils::il2cpp_resolve_icall("UnityEngine.AssetBundle::GetAllAssetNames()"));
+        return icall;
+    }
+
+    using UnloadBundle_t = void (*)(void*, bool);
+    UnloadBundle_t UnloadBundleIcall() {
+        static auto icall = reinterpret_cast<UnloadBundle_t>(
+                Il2cppUtils::il2cpp_resolve_icall("UnityEngine.AssetBundle::Unload(System.Boolean)"));
+        return icall;
+    }
+
+    // Reads the container path of the single asset in a replacement bundle from the
+    // GetAllAssetNames result. Returns false and sets failure when there is not exactly one.
+    bool ReadSingleAssetName(UnityResolve::UnityType::Array<Il2cppString*>* assetNames,
+                             std::string* assetPath, std::string* failure) {
         if (!assetNames) {
             *failure = "GetAllAssetNames returned null";
             return false;
@@ -7888,6 +7901,15 @@ namespace HoshimiLocal::HookMain {
         }
         const auto managedPath = assetNames->At(0);
         *assetPath = managedPath ? managedPath->ToString() : std::string();
+        return true;
+    }
+
+    // Reads the container path of the single model in a replacement bundle. The model must be the
+    // same part as the requested one.
+    // Returns false and sets failure when the bundle must not be used.
+    bool ReadModelAssetName(UnityResolve::UnityType::Array<Il2cppString*>* assetNames, std::string_view part,
+                            std::string* assetPath, std::string* failure) {
+        if (!ReadSingleAssetName(assetNames, assetPath, failure)) return false;
 
         // Check the file name only: the path may include folders and an extension.
         auto stem = assetPath->substr(assetPath->find_last_of('/') + 1);
@@ -7901,7 +7923,7 @@ namespace HoshimiLocal::HookMain {
 
     // Reads models/<bundlePath> into a managed byte array and loads it as an AssetBundle in
     // memory. On success *bundle holds the loaded bundle and *fileSize its length; on failure
-    // *bundle is null and *failure explains why. Shared by the chibi hair and the model paths.
+    // *bundle is null and *failure explains why. Shared by the chibi and the model paths.
     void LoadReplacementBundleFile(const std::filesystem::path& bundlePath, void** bundle,
                                    size_t* fileSize, std::string* failure) {
         static auto byteKlass = Il2cppUtils::GetClass("mscorlib.dll", "System", "Byte");
@@ -7962,51 +7984,113 @@ namespace HoshimiLocal::HookMain {
         }
     }
 
-    // True when the name is exactly one of the three bundles of one character's chibi hair:
-    // spi_sd_chr_hair_<asset>, with optional .atlas and .skl suffixes. <asset> consists of
-    // lower-case letters, digits and hyphens. Returns the asset ID without the suffix so all
-    // three requests share one decision; nullopt when the name is not a chibi hair bundle.
-    std::optional<std::string> GetChibiHairAssetName(std::string_view name) {
-        constexpr std::string_view prefix = "spi_sd_chr_hair_";
-        if (name.size() <= prefix.size() || !name.starts_with(prefix)) return std::nullopt;
-        std::string_view asset = name.substr(prefix.size());
-        if (asset.ends_with(".atlas")) {
-            asset.remove_suffix(6);
-        } else if (asset.ends_with(".skl")) {
-            asset.remove_suffix(4);
-        }
-        if (asset.empty()) return std::nullopt;
-        for (const char c : asset) {
+    // One of the three bundles of a 2D chibi hair or chibi costume.
+    struct ChibiBundleName {
+        std::string chibi;      // spi_sd_chr_hair_<asset> or spi_sd_chr_cos_<asset>, shared by all three
+        std::string_view part;  // "" (texture), ".atlas" or ".skl"
+        bool isCostume;
+    };
+    constexpr std::string_view chibiParts[] = {"", ".atlas", ".skl"};
+
+    // Splits the exact name of a chibi bundle: spi_sd_chr_hair_<asset> or spi_sd_chr_cos_<asset>,
+    // with optional .atlas and .skl suffixes. <asset> consists of lower-case letters, digits and
+    // hyphens. Returns nullopt when the name is not a chibi bundle.
+    std::optional<ChibiBundleName> GetChibiBundleName(std::string_view name) {
+        constexpr std::string_view hairPrefix = "spi_sd_chr_hair_";
+        constexpr std::string_view costumePrefix = "spi_sd_chr_cos_";
+        const bool isCostume = name.starts_with(costumePrefix);
+        if (!isCostume && !name.starts_with(hairPrefix)) return std::nullopt;
+        const auto part = name.ends_with(chibiParts[1]) ? chibiParts[1]
+                : name.ends_with(chibiParts[2]) ? chibiParts[2] : chibiParts[0];
+        const auto chibi = name.substr(0, name.size() - part.size());
+        const auto prefixSize = isCostume ? costumePrefix.size() : hairPrefix.size();
+        if (chibi.size() <= prefixSize) return std::nullopt;
+        for (const char c : chibi.substr(prefixSize)) {
             if (!(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') && c != '-') return std::nullopt;
         }
-        return std::string(asset);
+        return ChibiBundleName{std::string(chibi), part, isCostume};
     }
 
-    // Decides once per asset whether all three chibi hair bundles can be replaced together: only
-    // when all three files exist. The decision is kept for the rest of the process, so official and
-    // replaced parts are never mixed when files appear later. A disabled asset never logs again.
-    namespace ChibiHairReplace {
+    // Reads the container path of the single asset in a costume chibi bundle. The asset must be the
+    // same part of a costume chibi as the requested one.
+    // Returns false and sets failure when the bundle must not be used.
+    bool ReadChibiAssetName(UnityResolve::UnityType::Array<Il2cppString*>* assetNames, std::string_view part,
+                            std::string* assetPath, std::string* failure) {
+        if (!ReadSingleAssetName(assetNames, assetPath, failure)) return false;
+
+        // Check the file name only: the path may include folders and an extension.
+        const auto fileName = assetPath->substr(assetPath->find_last_of('/') + 1);
+        auto own = GetChibiBundleName(fileName);
+        if (!own) own = GetChibiBundleName(std::string_view(fileName).substr(0, fileName.find_last_of('.')));
+        if (!own || !own->isCostume || own->part != part) {
+            *failure = "asset is not the same part of a costume chibi: " + *assetPath;
+            return false;
+        }
+        return true;
+    }
+
+    // Loads the replacement of one chibi bundle; on failure *bundle is null and *failure explains
+    // why. A costume chibi may be made for another outfit, so *assetPath returns the name of its
+    // asset. It stays empty for a chibi hair, whose asset names already match the requested ones.
+    void LoadChibiBundle(const std::string& chibi, std::string_view part, bool isCostume, void** bundle,
+                         size_t* fileSize, std::string* assetPath, std::string* failure) {
+        if (isCostume && (!GetAllAssetNamesIcall() || !UnloadBundleIcall())) {
+            *failure = "AssetBundle.GetAllAssetNames or Unload icall not found";
+            return;
+        }
+        // Read from models/ (not local-files/models) to avoid FilesChecker wiping.
+        LoadReplacementBundleFile(Local::GetBasePath() / "models" / (chibi + std::string(part) + ".unity3d"),
+                                  bundle, fileSize, failure);
+        if (!*bundle || !isCostume) return;
+        if (!ReadChibiAssetName(GetAllAssetNamesIcall()(*bundle), part, assetPath, failure)) {
+            UnloadBundleIcall()(*bundle, true);
+            *bundle = nullptr;
+        }
+    }
+
+    // Decides once per chibi whether all three bundles can be replaced together: only when all
+    // three files exist. The files of a costume chibi are also opened once, because its parts have
+    // other names than the official ones and cannot work together with them. The decision is kept
+    // for the rest of the process, so official and replaced parts are never mixed when files appear
+    // later. A disabled chibi never logs again.
+    namespace ChibiReplace {
         std::mutex mutex{};
         std::unordered_map<std::string, bool> decisions{};
 
-        bool IsEnabled(const std::string& asset) {
+        bool CanOpenAll(const std::string& chibi) {
+            for (const auto part : chibiParts) {
+                void* bundle = nullptr;
+                size_t fileSize = 0;
+                std::string assetPath, failure;
+                LoadChibiBundle(chibi, part, true, &bundle, &fileSize, &assetPath, &failure);
+                if (!bundle) {
+                    Log::ErrorFmt("[ModelReplace] %s%s: %s, using original for all three chibi files",
+                                  chibi.c_str(), part.data(), failure.c_str());
+                    return false;
+                }
+                UnloadBundleIcall()(bundle, true);
+            }
+            return true;
+        }
+
+        bool IsEnabled(const ChibiBundleName& name) {
             std::lock_guard lock(mutex);
-            const auto iter = decisions.find(asset);
+            const auto iter = decisions.find(name.chibi);
             if (iter != decisions.end()) return iter->second;
-            const std::initializer_list<std::string_view> suffixes{"", ".atlas", ".skl"};
-            const bool enabled = std::all_of(suffixes.begin(), suffixes.end(),
-                    [&](std::string_view suffix) {
+            const bool exist = std::all_of(std::begin(chibiParts), std::end(chibiParts),
+                    [&](std::string_view part) {
                         std::error_code error;
                         return std::filesystem::is_regular_file(Local::GetBasePath() / "models" /
-                                (std::string("spi_sd_chr_hair_") + asset + std::string(suffix) + ".unity3d"), error);
+                                (name.chibi + std::string(part) + ".unity3d"), error);
                     });
-            decisions.emplace(asset, enabled);
+            const bool enabled = exist && (!name.isCostume || CanOpenAll(name.chibi));
+            decisions.emplace(name.chibi, enabled);
             return enabled;
         }
 
-        void SetDisabled(const std::string& asset) {
+        void SetDisabled(const ChibiBundleName& name) {
             std::lock_guard lock(mutex);
-            decisions.insert_or_assign(asset, false);
+            decisions.insert_or_assign(name.chibi, false);
         }
     }
 
@@ -8023,8 +8107,8 @@ namespace HoshimiLocal::HookMain {
             return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
         }
         if (Config::debugImageResourceLog &&
-            name.find("spi_sd_chr_hair_") != std::string::npos) {
-            Log::DebugFmt("[ModelReplace] chibi hair bundle requested: %s", name.c_str());
+            (name.find("spi_sd_chr_hair_") != std::string::npos || name.find("spi_sd_chr_cos_") != std::string::npos)) {
+            Log::DebugFmt("[ModelReplace] chibi bundle requested: %s", name.c_str());
         }
         if (name.size() >= 8 && name.compare(name.size() - 8, 8, ".unity3d") == 0) {
             // keep as-is
@@ -8041,43 +8125,44 @@ namespace HoshimiLocal::HookMain {
             OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
         };
 
-        // The 2D chibi hair consists of three bundles that must be replaced together. Their
-        // internal asset names already match the requested name, so none of the model mapping,
-        // validation or body rename applies to them. The requested name is logged above, before
-        // every early return, so a phone log shows the exact requested name in every case.
+        // A 2D chibi hair or costume consists of three bundles that must be replaced together. The
+        // asset names of a chibi hair already match the requested name. A costume chibi may be made
+        // for another outfit, so its asset names are mapped like those of the models. The loaded
+        // assets are never renamed: Spine matches the texture's name to the page name in the atlas.
+        // The requested name is logged above, before every early return, so a phone log shows the
+        // exact requested name in every case.
         // A request without the .unity3d ending is handled exactly like one with it; the ending is
         // appended to `name` above, so `requestedAsset` is the same in both cases.
-        if (const auto chibiAsset = GetChibiHairAssetName(requestedAsset); chibiAsset) {
-            if (!ChibiHairReplace::IsEnabled(*chibiAsset)) {
-                return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
-            }
-            // Read from models/ (not local-files/models) to avoid FilesChecker wiping.
-            const auto bundlePath = Local::GetBasePath() / "models" / name;
+        if (const auto chibiName = GetChibiBundleName(requestedAsset); chibiName) {
+            if (!ChibiReplace::IsEnabled(*chibiName)) return useOriginal();
             if (!onComplete) {
                 Log::ErrorFmt("[ModelReplace] %s: onComplete is null, using original", name.c_str());
-                return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
+                return useOriginal();
             }
             const auto onComplete_klass = Il2cppUtils::get_class_from_instance(onComplete);
             if (!onComplete_klass) {
                 Log::ErrorFmt("[ModelReplace] %s: onComplete class not found, using original", name.c_str());
-                return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
+                return useOriginal();
             }
             const auto onComplete_invoke_mtd = Il2cppUtils::il2cpp_class_get_method_from_name(
                     onComplete_klass, "Invoke", 2);
             if (!onComplete_invoke_mtd || !onComplete_invoke_mtd->methodPointer) {
                 Log::ErrorFmt("[ModelReplace] %s: onComplete.Invoke(2) not found or has no method pointer, using original", name.c_str());
-                return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
+                return useOriginal();
             }
             size_t fileSize = 0;
-            std::string failure;
+            std::string assetPath, failure;
             void* bundle = nullptr;
-            LoadReplacementBundleFile(bundlePath, &bundle, &fileSize, &failure);
+            LoadChibiBundle(chibiName->chibi, chibiName->part, chibiName->isCostume, &bundle, &fileSize, &assetPath, &failure);
             if (!bundle) {
                 // One failure means the other two would mix with the official part, so stop replacing.
                 Log::ErrorFmt("[ModelReplace] %s: %s, using original", name.c_str(), failure.c_str());
-                ChibiHairReplace::SetDisabled(*chibiAsset);
-                return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
+                ChibiReplace::SetDisabled(*chibiName);
+                return useOriginal();
             }
+
+            // Set before onComplete: the game may ask for the asset from inside the callback.
+            if (chibiName->isCostume) ModelReplaceNames::Set(requestedAsset, assetPath);
 
             // Invoke onComplete with the bundle, null (LoadError) and the trailing MethodInfo.
             const auto onComplete_invoke = reinterpret_cast<void (*)(void*, void*, void*, void*)>(
@@ -8128,12 +8213,8 @@ namespace HoshimiLocal::HookMain {
             return useOriginal();
         }
 
-        using GetAllAssetNames_t = UnityResolve::UnityType::Array<Il2cppString*>* (*)(void*);
-        static auto GetAllAssetNames = reinterpret_cast<GetAllAssetNames_t>(
-                Il2cppUtils::il2cpp_resolve_icall("UnityEngine.AssetBundle::GetAllAssetNames()"));
-        using Unload_t = void (*)(void*, bool);
-        static auto Unload = reinterpret_cast<Unload_t>(
-                Il2cppUtils::il2cpp_resolve_icall("UnityEngine.AssetBundle::Unload(System.Boolean)"));
+        const auto GetAllAssetNames = GetAllAssetNamesIcall();
+        const auto Unload = UnloadBundleIcall();
         if (!GetAllAssetNames || !Unload) {
             Log::ErrorFmt("[ModelReplace] %s: AssetBundle.GetAllAssetNames or Unload icall not found, using original", name.c_str());
             return useOriginal();
