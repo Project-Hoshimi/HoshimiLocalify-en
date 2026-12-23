@@ -11,7 +11,7 @@ A pack replaces an existing hairstyle or an existing outfit. It cannot add a new
 There are two pack types:
 
 - **Hair pack** (`"type": "hair"`): replaces a hairstyle (a style hair or a costume hair). It has one main model and any number of accessory versions, within the zip's limit of 64 entries. It may also have a chibi.
-- **Outfit pack** (`"type": "outfit"`): replaces an outfit. It has one body model and an optional hair model. It cannot have a chibi.
+- **Outfit pack** (`"type": "outfit"`): replaces an outfit. It has one body model and an optional hair model. It may also have a chibi.
 
 Both types can carry icons.
 
@@ -63,7 +63,7 @@ Use `"formatVersion": 2`. Version 1 is still accepted for old hair packs, but it
 | `character` | Yes | `[a-z]{2,8}`, known in the catalog | Character code from `hair_catalog.json`. |
 | `models` | Yes | Array | Flat list of models. Used by both hair and outfit packs. |
 | `type` | Version 2: yes; version 1: no | `"hair"` or `"outfit"` | Pack type. Version 1 is always `"hair"`. |
-| `chibi` | No | Object | Chibi definition. Hair packs only. Version 1 cannot use it. |
+| `chibi` | No | Object | Chibi definition, for hair and outfit packs. Version 1 cannot use it. |
 
 ### Model fields (`models` array)
 
@@ -86,12 +86,12 @@ Role rules:
 
 | Field | Required | Allowed values | Meaning |
 |---|---|---|---|
-| `target` | Yes | A hairstyle asset of the same character | The hairstyle the chibi is for. |
+| `target` | Hair pack: yes; outfit pack: not allowed | A hairstyle asset of the same character | The hairstyle the chibi is for. The chibi of an outfit pack follows the outfit the user chooses. |
 | `texture` | Yes | Safe zip path | Chibi texture bundle. |
 | `atlas` | Yes | Safe zip path | Chibi atlas bundle. |
 | `skeleton` | Yes | Safe zip path | Chibi skeleton bundle. |
 
-The `target` must start with the character code followed by `-`, match `[a-z0-9]+(?:-[a-z0-9]+)*`, and be a style or costume hair of that character in the catalog. It is not an accessory.
+In a hair pack, the `target` must start with the character code followed by `-`, match `[a-z0-9]+(?:-[a-z0-9]+)*`, and be a style or costume hair of that character in the catalog. It is not an accessory.
 
 ### Example 1: hair pack with one accessory version and icons
 
@@ -210,6 +210,45 @@ models/hair.unity3d
 icons/body.png
 ```
 
+### Example 4: outfit pack with a chibi
+
+The chibi has no `target`.
+
+`pack.json`:
+
+```json
+{
+  "formatVersion": 2,
+  "id": "smr-sea-outfit-chibi",
+  "name": "Sea Outfit with Chibi",
+  "character": "smr",
+  "type": "outfit",
+  "models": [
+    {
+      "id": "body",
+      "name": "Sea Outfit Body",
+      "role": "body",
+      "file": "models/body.unity3d"
+    }
+  ],
+  "chibi": {
+    "texture": "chibi/texture.unity3d",
+    "atlas": "chibi/atlas.unity3d",
+    "skeleton": "chibi/skeleton.unity3d"
+  }
+}
+```
+
+Zip files:
+
+```
+pack.json
+models/body.unity3d
+chibi/texture.unity3d
+chibi/atlas.unity3d
+chibi/skeleton.unity3d
+```
+
 ## 4. Rules and limits
 
 These checks run when you import a pack. Sizes are measured on the unpacked bytes. Sizes written in zip headers are ignored.
@@ -243,9 +282,11 @@ Manifest:
 - Version 1 must not have `type` or `chibi`.
 - Version 2 must have `type`, and it must be `"hair"` or `"outfit"`.
 - Hair packs: only `main` and `accessory` roles; exactly **one** `main` model.
-- Outfit packs: only `body` and `hair` roles; exactly **one** `body` model; at most **one** `hair` model; no chibi.
+- Outfit packs: only `body` and `hair` roles; exactly **one** `body` model; at most **one** `hair` model.
 - Outfit packs: only the `body` model may have an icon.
-- Chibi: the target must start with `<character>-`, match `[a-z0-9]+(?:-[a-z0-9]+)*`, and be a style or costume hair of the character in the catalog. The three chibi files must be distinct.
+- Chibi of a hair pack: the target must start with `<character>-`, match `[a-z0-9]+(?:-[a-z0-9]+)*`, and be a style or costume hair of the character in the catalog.
+- Chibi of an outfit pack: `target` is not allowed.
+- The three chibi files must be distinct.
 - All three chibi files are required if `chibi` is present.
 
 ## 5. Finding character codes and chibi targets
@@ -259,7 +300,7 @@ Its top-level fields are `formatVersion`, `characters`, `hairs`, and `outfits`.
   - `"kind": "style"` is a standalone hairstyle.
   - `"kind": "costume"` is a hair that belongs to a costume. A hair pack can target it too.
   - `"kind": "accessory"` is an extra hair piece for a style. It has a `parent` field naming the style. Accessories are not targets; they are the slots an accessory model fills.
-- `outfits` lists outfits an outfit pack can replace. Each entry has `id`, `character`, `nameEn`, `nameJa`, `body`, `hair`, and `icon`. `body`, `hair`, and `icon` are asset names used for game file paths. `bodyShared` and `hairShared` are optional; `true` means another outfit uses the same body or hair asset.
+- `outfits` lists outfits an outfit pack can replace. Each entry has `id`, `character`, `nameEn`, `nameJa`, `body`, `hair`, and `icon`. `body`, `hair`, and `icon` are asset names used for game file paths. `bodyShared` and `hairShared` are optional; `true` means another outfit uses the same body or hair asset. `chibi` is the asset name of the outfit's chibi; it is only listed when it differs from `body`.
 
 For example, the real catalog has:
 
@@ -278,7 +319,7 @@ and an outfit:
 {"id":"cos-smr-ggyt-00","character":"smr","nameEn":"Gyogyotto Style","nameJa":"魚魚っとスタイル","body":"smr-ggyt-00","hair":"smr-ggyt-00","icon":"smr-ggyt-00"}
 ```
 
-For a chibi target, choose a `style` or `costume` entry of the same character, such as `smr-hair-20`. Do not choose an accessory.
+For the chibi target of a hair pack, choose a `style` or `costume` entry of the same character, such as `smr-hair-20`. Do not choose an accessory.
 
 ## 6. How targets work
 
@@ -295,12 +336,17 @@ For an outfit pack, the target list shows the character's outfits. The body mode
 
 - If other outfits share the hairstyle (`hairShared` is `true`), the pack's hair model is not used. The app shows: "The pack's hair is not used, because other outfits share this hairstyle."
 - If other outfits share the body (`bodyShared` is `true`), replacing the body changes those outfits too. The app shows: "Other outfits that use the same model change too."
+- If the pack has a chibi and other outfits use the same chibi, replacing it changes those outfits too. The app shows: "Other outfits that use the same chibi change too."
 
 ### Chibi
 
-The chibi is used only when the chosen target is exactly the chibi's `target` hairstyle. On any other target, the hairstyle uses the pack's models but the chibi stays original.
+The chibi of a hair pack is used only when the chosen target is exactly the chibi's `target` hairstyle. On any other target, the hairstyle uses the pack's models but the chibi stays original.
 
-One chibi covers its target hairstyle and all of that style's accessory versions, because they are skins in the same skeleton. The chibi does not follow reassigned accessory slots. If the user reassigns an accessory, the app warns: "The chibi's accessories do not follow this choice."
+It covers its target hairstyle and all of that style's accessory versions, because they are skins in the same skeleton. The chibi does not follow reassigned accessory slots. If the user reassigns an accessory, the app warns: "The chibi's accessories do not follow this choice."
+
+The chibi of an outfit pack is used on every outfit the user chooses. It is replaced even when the pack's hair model is left out because the hairstyle is shared.
+
+An outfit's chibi includes its own head. The game shows that head only with the outfit's default hairstyle. With any other hairstyle it shows the chibi of that hairstyle instead, which an outfit pack does not change.
 
 ### Conflicts between packs
 
@@ -312,6 +358,7 @@ Two packs conflict when they would replace the same game file.
 - At app start, enabled packs are checked again. An invalid assignment is cleared and the pack is switched off. A later enabled pack with a conflicting file is switched off.
 - Importing a pack whose model or chibi file is already in another installed pack fails. Remove the other pack first.
 - A disabled pack does not conflict with anything. An inactive chibi (target not chosen) claims no chibi files.
+- Two outfit packs with a chibi also conflict when their outfits only share the chibi.
 
 ### Re-importing a pack with the same ID
 
@@ -355,15 +402,21 @@ A chibi consists of three AssetBundles:
 
 Use the Spine **3.8** format of the original game.
 
-Keep the names of regions, slots, skins, and animations. Also keep the names of the assets inside the bundles, exactly as in the official files of that hairstyle.
+Keep the names of regions, slots, skins, and animations.
+
+Names of the assets inside the bundles, with exactly one asset per bundle:
+
+- Hair pack: exactly as in the official files of that hairstyle.
+- Outfit pack: `spi_sd_chr_cos_<name>` for the texture, `spi_sd_chr_cos_<name>.atlas` for the atlas, and `spi_sd_chr_cos_<name>.skl` for the skeleton. `<name>` consists of lowercase letters, digits, and hyphens. The game checks this. The name does not have to match the outfit it replaces.
+- The page name in the atlas text must be the texture's asset name plus `.png`.
 
 Use straight alpha.
 
 Give each bundle its own internal name (CAB name). Do not reuse official internal names.
 
-One chibi covers the hairstyle and all its accessory versions, because the accessory versions are skins in the same skeleton.
+The chibi of a hair pack covers the hairstyle and all its accessory versions, because the accessory versions are skins in the same skeleton.
 
-The three files belong together. If one is missing, the game uses the original chibi. If one cannot be loaded, the game uses the original files from then on, until it is restarted. Parts that were already loaded are not undone, so the chibi can look wrong until then.
+The three files belong together. If one is missing, the game uses the original chibi. If one file of an outfit's chibi cannot be opened or has a wrong asset name, the game uses the original chibi too. If a file cannot be loaded later, the game uses the original files from then on, until it is restarted. Parts that were already loaded are not undone, so the chibi can look wrong until then.
 
 ## 9. Icons
 
@@ -396,7 +449,7 @@ Problem messages shown by the app are below. Words in angle brackets, such as &l
 | This file in the pack is too large: &lt;file&gt; (models up to 32 MB, icons up to 2 MB) | A model is over 32 MB, a chibi file is over 8 MB, an icon is over 2 MB, or `pack.json` is over 1 MB. |
 | The unpacked pack is larger than 200 MB. | All unpacked files together exceed 200 MB. |
 | This is not a pack: pack.json is missing. | `pack.json` is not at the zip root or has another name. |
-| The pack description (pack.json) is not valid. | `pack.json` is not valid UTF-8 JSON, misses a required field, has an unknown `type` or `role`, uses the role `body` or `hair` in a hair pack, uses `type` or `chibi` in version 1, or misses `type` in version 2. |
+| The pack description (pack.json) is not valid. | `pack.json` is not valid UTF-8 JSON, misses a required field, has an unknown `type` or `role`, uses the role `body` or `hair` in a hair pack, uses `type` or `chibi` in version 1, misses `type` in version 2, or misses the chibi `target` in a hair pack. |
 | This pack was made for a newer app version. Update Hoshimi Localify. | `formatVersion` is not 1 or 2. |
 | The pack contains an invalid ID: "&lt;ID&gt;" | A pack or model ID does not match `[a-z0-9-]{1,64}`. |
 | Two models in the pack have the same ID: &lt;ID&gt; | Two models use the same `id`. |
@@ -412,7 +465,7 @@ Problem messages shown by the app are below. Words in angle brackets, such as &l
 | The model "&lt;model&gt;" is already installed with the pack "&lt;pack&gt;". The game cannot open the same model twice. Remove that pack first. | A model or chibi file has the same content as a file in another installed pack. |
 | "&lt;target&gt;" is already replaced by the pack "&lt;pack&gt;". Switch that pack off or choose another target. | The pack cannot be switched on because another enabled pack replaces one of the same game files. |
 | Choose what this pack replaces first (Change). | The pack is switched on before choosing a target. |
-| Only hair packs can have a chibi. | An outfit pack has a `chibi` object. |
+| The chibi of an outfit pack must not have a target. It always follows the chosen outfit. | An outfit pack's `chibi` object has a `target`. |
 | The chibi target is not a hairstyle of this character: &lt;target&gt; | The chibi `target` is invalid or not a style/costume hair of the character. |
 | An outfit pack must have one body model and at most one hair model, and no other models. | An outfit pack has wrong roles, zero or several body models, or several hair models. |
 | Only the body model of an outfit pack can have an icon: &lt;file&gt; | The outfit pack's hair model has an icon. |
