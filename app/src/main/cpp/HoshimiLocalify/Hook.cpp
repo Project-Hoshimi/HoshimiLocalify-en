@@ -7629,6 +7629,118 @@ namespace HoshimiLocal::HookMain {
         return OctoResourceLoader_LoadFromCacheOrDownload_Orig(self, resourceName, onComplete, onProgress, method);
     }
 
+    DEFINE_HOOK(void, OctoAssetBundleLoader_LoadFromCacheOrDownload,
+                (void* self, Il2cppString* assetBundleName, void* onComplete, void* onProgress, void* method)) {
+
+        // Accept a name that already ends in .unity3d; reject path separators and "..".
+        std::string name = assetBundleName ? assetBundleName->ToString() : std::string();
+        if (name.empty()) {
+            return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
+        }
+        if (name.find('/') != std::string::npos || name.find('\\') != std::string::npos ||
+            name.find("..") != std::string::npos) {
+            return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
+        }
+        if (name.size() >= 8 && name.compare(name.size() - 8, 8, ".unity3d") == 0) {
+            // keep as-is
+        } else {
+            name += ".unity3d";
+        }
+
+        // Only hook mdl_chr_*_hair models.
+        if (name.size() < 8 || name.compare(0, 8, "mdl_chr_") != 0 ||
+            name.find("_hair") == std::string::npos) {
+            return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
+        }
+
+        // Resolve and validate everything needed before loading so a loaded bundle is never leaked.
+        if (!onComplete) {
+            Log::ErrorFmt("[ModelReplace] %s: onComplete is null, using original", name.c_str());
+            return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
+        }
+        const auto onComplete_klass = Il2cppUtils::get_class_from_instance(onComplete);
+        if (!onComplete_klass) {
+            Log::ErrorFmt("[ModelReplace] %s: onComplete class not found, using original", name.c_str());
+            return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
+        }
+        const auto onComplete_invoke_mtd = Il2cppUtils::il2cpp_class_get_method_from_name(
+                onComplete_klass, "Invoke", 2);
+        if (!onComplete_invoke_mtd || !onComplete_invoke_mtd->methodPointer) {
+            Log::ErrorFmt("[ModelReplace] %s: onComplete.Invoke(2) not found or has no method pointer, using original", name.c_str());
+            return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
+        }
+
+        static auto byteKlass = Il2cppUtils::GetClass("mscorlib.dll", "System", "Byte");
+        if (!byteKlass) {
+            Log::ErrorFmt("[ModelReplace] %s: System.Byte class not found, using original", name.c_str());
+            return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
+        }
+        using LoadFromMemoryInternal_t = void* (*)(void*, uint32_t);
+        static auto LoadFromMemory_Internal = reinterpret_cast<LoadFromMemoryInternal_t>(
+                Il2cppUtils::il2cpp_resolve_icall("UnityEngine.AssetBundle::LoadFromMemory_Internal(System.Byte[],System.UInt32)"));
+        if (!LoadFromMemory_Internal) {
+            Log::ErrorFmt("[ModelReplace] %s: AssetBundle.LoadFromMemory_Internal icall not found, using original", name.c_str());
+            return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
+        }
+
+        void* il2cppBytes = nullptr;
+        size_t fileSize = 0;
+        std::string failure;
+        try {
+            // Read from models/ (not local-files/models) to avoid FilesChecker wiping.
+            const auto bundlePath = Local::GetBasePath() / "models" / name;
+            std::ifstream file(bundlePath, std::ios::binary);
+            if (!file.is_open()) {
+                failure = "bundle not found at " + bundlePath.string();
+            } else {
+                file.seekg(0, std::ios::end);
+                const auto tmpFileSize = file.tellg();
+                if (tmpFileSize <= 0) {
+                    failure = "bundle is empty or unreadable at " + bundlePath.string();
+                } else {
+                    fileSize = static_cast<size_t>(tmpFileSize);
+                    file.seekg(0, std::ios::beg);
+
+                    std::vector<uint8_t> bytes(fileSize);
+                    file.read(reinterpret_cast<char*>(bytes.data()), fileSize);
+                    if (!file.good()) {
+                        failure = "failed to read bundle at " + bundlePath.string();
+                    } else {
+                        auto il2cppBytesArray = UnityResolve::UnityType::Array<uint8_t>::New(byteKlass, bytes.size());
+                        if (!il2cppBytesArray) {
+                            failure = "failed to allocate managed byte array";
+                        } else {
+                            std::memcpy(reinterpret_cast<void*>(il2cppBytesArray->GetData()), bytes.data(), bytes.size());
+                            il2cppBytes = il2cppBytesArray;
+                        }
+                    }
+                }
+            }
+        } catch (const std::exception& e) {
+            failure = std::string("exception: ") + e.what();
+        } catch (...) {
+            failure = "unknown exception";
+        }
+
+        if (!il2cppBytes) {
+            Log::ErrorFmt("[ModelReplace] %s: %s, using original", name.c_str(), failure.c_str());
+            return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
+        }
+
+        void* bundle = LoadFromMemory_Internal(il2cppBytes, 0);
+        if (!bundle) {
+            Log::ErrorFmt("[ModelReplace] %s: LoadFromMemory_Internal returned null, using original", name.c_str());
+            return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
+        }
+
+        // Invoke onComplete with the bundle, null (LoadError) and the trailing MethodInfo.
+        const auto onComplete_invoke = reinterpret_cast<void (*)(void*, void*, void*, void*)>(
+                onComplete_invoke_mtd->methodPointer
+        );
+        onComplete_invoke(onComplete, bundle, nullptr, onComplete_invoke_mtd);
+        Log::InfoFmt("[ModelReplace] %s replaced (%zu bytes)", name.c_str(), fileSize);
+    }
+
     DEFINE_HOOK(void, OnDownloadProgress_Invoke, (void* self, Il2cppString* name, uint64_t receivedLength, uint64_t contentLength)) {
         if (name) {
             Log::DebugFmt("OnDownloadProgress_Invoke: %s, %lu/%lu", name->ToString().c_str(), receivedLength, contentLength);
@@ -11519,6 +11631,20 @@ namespace HoshimiLocal::HookMain {
                  Il2cppUtils::GetMethodPointer("Octo.dll", "Octo.Loader",
                                                "OctoResourceLoader", "LoadFromCacheOrDownload",
                                                {"System.String", "System.Action<System.String,Octo.LoadError>", "Octo.OnDownloadProgress"}));
+
+        // Hard-coded model replacement hook.
+        {
+            void* assetBundleLoaderAddr = Il2cppUtils::GetMethodPointer(
+                    "Octo.dll", "Octo.Loader", "OctoAssetBundleLoader", "LoadFromCacheOrDownload",
+                    {"System.String", "System.Action<UnityEngine.AssetBundle,Octo.LoadError>", "Octo.OnDownloadProgress"});
+            if (assetBundleLoaderAddr) {
+                ADD_HOOK(OctoAssetBundleLoader_LoadFromCacheOrDownload, assetBundleLoaderAddr);
+                Log::InfoFmt("[ModelReplace] Hook installed: OctoAssetBundleLoader.LoadFromCacheOrDownload at %p", assetBundleLoaderAddr);
+            } else {
+                Log::ErrorFmt("[ModelReplace] Hook not installed: OctoAssetBundleLoader.LoadFromCacheOrDownload not found");
+                if (Config::lazyInit) UnityResolveProgress::classProgress.current++;
+            }
+        }
 
         ADD_HOOK(Image_set_sprite,
                  Il2cppUtils::GetMethodPointer("UnityEngine.UI.dll", "UnityEngine.UI",

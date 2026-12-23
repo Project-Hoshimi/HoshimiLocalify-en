@@ -3,6 +3,7 @@ package io.github.tokanada.hoshimi.localify
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Application
 import android.app.AndroidAppHelper
 import android.content.Context
 import android.content.Intent
@@ -238,6 +239,7 @@ class HoshimiHookMain : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     }
 
                     FilesChecker.initDir(app.filesDir, modulePath)
+                    initModelReplaceDir(app)
                     initHook(
                         "${app.applicationInfo.nativeLibraryDir}/libil2cpp.so",
                         File(
@@ -783,6 +785,111 @@ class HoshimiHookMain : IXposedHookLoadPackage, IXposedHookZygoteInit {
             true
         } catch (e: UnsatisfiedLinkError) {
             false
+        }
+    }
+
+    /**
+     * Mirrors mdl_chr_*_hair.unity3d files from the game's external files hoshimi-models subfolder
+     * into the internal filesDir/hoshimi-local/models directory.
+     * Removes stale files, copies only on size/mtime diff via atomic temp-then-rename.
+     * Errors logged, never stops game start.
+     */
+    private fun initModelReplaceDir(app: Application) {
+        try {
+            val externalDir = app.getExternalFilesDir(null)
+            if (externalDir == null) {
+                Log.w(TAG, "[ModelReplace] Could not get external files dir")
+                return
+            }
+
+            val sourceDir = File(externalDir, "hoshimi-models")
+            if (!sourceDir.exists()) {
+                val created = sourceDir.mkdirs()
+                Log.i(TAG, "[ModelReplace] Source dir missing, created=$created: ${sourceDir.absolutePath}")
+            } else {
+                Log.d(TAG, "[ModelReplace] Source dir: ${sourceDir.absolutePath}")
+            }
+            if (!sourceDir.isDirectory) {
+                Log.w(TAG, "[ModelReplace] Source dir is not a directory: ${sourceDir.absolutePath}")
+                return
+            }
+
+            val targetDir = File(File(app.filesDir, FilesChecker.localizationFilesDir), "models")
+            if (!targetDir.exists() && !targetDir.mkdirs()) {
+                Log.w(TAG, "[ModelReplace] Failed to create target dir: ${targetDir.absolutePath}")
+            }
+
+            // Remove leftover temp files from interrupted copies.
+            val leftoverTemps = targetDir.listFiles { file -> file.isFile && file.name.endsWith(".tmp") } ?: emptyArray()
+            for (tmpFile in leftoverTemps) {
+                val deleted = tmpFile.delete()
+                if (deleted) {
+                    Log.d(TAG, "[ModelReplace] Removed leftover temp file: ${tmpFile.name}")
+                } else {
+                    Log.w(TAG, "[ModelReplace] Failed to remove leftover temp file: ${tmpFile.name}")
+                }
+            }
+
+            // Get all mdl_chr_*_hair.unity3d files from source
+            val sourceFiles = sourceDir.listFiles { file ->
+                file.isFile && file.name.endsWith(".unity3d") &&
+                    file.name.startsWith("mdl_chr_") && file.name.contains("_hair")
+            } ?: emptyArray()
+            val sourceNames = sourceFiles.map { it.name }.toSet()
+
+            // Remove stale files in target that don't exist in source
+            val targetFiles = targetDir.listFiles { file -> file.isFile && file.name.endsWith(".unity3d") } ?: emptyArray()
+            for (targetFile in targetFiles) {
+                if (targetFile.name !in sourceNames) {
+                    val deleted = targetFile.delete()
+                    if (deleted) {
+                        Log.d(TAG, "[ModelReplace] Removed stale file: ${targetFile.name}")
+                    } else {
+                        Log.w(TAG, "[ModelReplace] Failed to remove stale file: ${targetFile.name}")
+                    }
+                }
+            }
+
+            // Copy files that differ by size or mtime (atomic: copy to temp, then rename)
+            for (sourceFile in sourceFiles) {
+                val targetFile = File(targetDir, sourceFile.name)
+                val needsCopy = !targetFile.exists() ||
+                    sourceFile.length() != targetFile.length() ||
+                    sourceFile.lastModified() != targetFile.lastModified()
+
+                if (needsCopy) {
+                    val tempFile = File(targetDir, sourceFile.name + ".tmp")
+                    try {
+                        sourceFile.copyTo(tempFile, overwrite = true)
+                        if (targetFile.exists()) {
+                            val removed = targetFile.delete()
+                            if (!removed) {
+                                Log.w(TAG, "[ModelReplace] Failed to remove existing target: ${targetFile.name}")
+                                tempFile.delete()
+                                continue
+                            }
+                        }
+                        if (!tempFile.renameTo(targetFile)) {
+                            Log.e(TAG, "[ModelReplace] Failed to rename temp file to: ${targetFile.name}")
+                            if (!tempFile.delete()) {
+                                Log.w(TAG, "[ModelReplace] Failed to remove temp file: ${tempFile.name}")
+                            }
+                            continue
+                        }
+                        if (!targetFile.setLastModified(sourceFile.lastModified())) {
+                            Log.w(TAG, "[ModelReplace] Failed to set lastModified: ${targetFile.name}")
+                        }
+                        Log.d(TAG, "[ModelReplace] Copied: ${sourceFile.name}")
+                    } catch (e: Exception) {
+                        tempFile.delete()
+                        Log.e(TAG, "[ModelReplace] Failed to copy ${sourceFile.name}: ${e.message}")
+                    }
+                }
+            }
+
+            Log.d(TAG, "[ModelReplace] Sync complete: ${sourceFiles.size} files")
+        } catch (e: Throwable) {
+            Log.e(TAG, "[ModelReplace] Error in initModelReplaceDir: ${e.message}")
         }
     }
 }
