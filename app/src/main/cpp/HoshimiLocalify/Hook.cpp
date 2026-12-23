@@ -7775,10 +7775,24 @@ namespace HoshimiLocal::HookMain {
         return OctoResourceLoader_LoadFromCacheOrDownload_Orig(self, resourceName, onComplete, onProgress, method);
     }
 
-    // Reads the container path of the single hair model in a replacement bundle from the
-    // GetAllAssetNames result. Returns false and sets failure when the bundle must not be used.
-    bool ReadHairAssetName(UnityResolve::UnityType::Array<Il2cppString*>* assetNames,
-                           std::string* assetPath, std::string* failure) {
+    // Returns the part of a character model that packs can replace ("hair" or "body"), or an empty
+    // string when the asset name (mdl_chr_<asset>_<part>) is something else.
+    std::string_view GetReplaceableModelPart(std::string_view assetName) {
+        constexpr std::string_view prefix = "mdl_chr_";
+        if (!assetName.starts_with(prefix)) return {};
+        for (const std::string_view suffix : {std::string_view("_hair"), std::string_view("_body")}) {
+            if (assetName.size() > prefix.size() + suffix.size() && assetName.ends_with(suffix)) {
+                return suffix.substr(1);
+            }
+        }
+        return {};
+    }
+
+    // Reads the container path of the single model in a replacement bundle from the
+    // GetAllAssetNames result. The model must be the same part as the requested one.
+    // Returns false and sets failure when the bundle must not be used.
+    bool ReadModelAssetName(UnityResolve::UnityType::Array<Il2cppString*>* assetNames, std::string_view part,
+                            std::string* assetPath, std::string* failure) {
         if (!assetNames) {
             *failure = "GetAllAssetNames returned null";
             return false;
@@ -7793,12 +7807,8 @@ namespace HoshimiLocal::HookMain {
         // Check the file name only: the path may include folders and an extension.
         auto stem = assetPath->substr(assetPath->find_last_of('/') + 1);
         stem = stem.substr(0, stem.find_last_of('.'));
-        constexpr std::string_view prefix = "mdl_chr_";
-        constexpr std::string_view suffix = "_hair";
-        if (stem.size() <= prefix.size() + suffix.size() ||
-            stem.compare(0, prefix.size(), prefix) != 0 ||
-            stem.compare(stem.size() - suffix.size(), suffix.size(), suffix) != 0) {
-            *failure = "asset is not a hair model: " + *assetPath;
+        if (GetReplaceableModelPart(stem) != part) {
+            *failure = "asset is not a " + std::string(part) + " model: " + *assetPath;
             return false;
         }
         return true;
@@ -7822,14 +7832,14 @@ namespace HoshimiLocal::HookMain {
             name += ".unity3d";
         }
 
-        // Only hook mdl_chr_*_hair models.
-        if (name.size() < 8 || name.compare(0, 8, "mdl_chr_") != 0 ||
-            name.find("_hair") == std::string::npos) {
-            return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
-        }
-
         // The game asks the bundle for an asset with the bundle's own name, without the extension.
         const auto requestedAsset = name.substr(0, name.size() - 8);
+
+        // Only hook mdl_chr_*_hair and mdl_chr_*_body models.
+        const auto modelPart = GetReplaceableModelPart(requestedAsset);
+        if (modelPart.empty()) {
+            return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
+        }
 
         // An official bundle must be asked for its own name, so forget any replacement name first.
         const auto useOriginal = [&]() {
@@ -7935,9 +7945,9 @@ namespace HoshimiLocal::HookMain {
             return useOriginal();
         }
 
-        // The file may be built for another hair, so its asset can have a different name.
+        // The file may be built for another hair or outfit, so its asset can have a different name.
         std::string assetPath;
-        if (!ReadHairAssetName(GetAllAssetNames(bundle), &assetPath, &failure)) {
+        if (!ReadModelAssetName(GetAllAssetNames(bundle), modelPart, &assetPath, &failure)) {
             Unload(bundle, true);
             Log::ErrorFmt("[ModelReplace] %s: %s, using original", name.c_str(), failure.c_str());
             return useOriginal();
@@ -11844,7 +11854,7 @@ namespace HoshimiLocal::HookMain {
                                                "OctoResourceLoader", "LoadFromCacheOrDownload",
                                                {"System.String", "System.Action<System.String,Octo.LoadError>", "Octo.OnDownloadProgress"}));
 
-        // Hair pack models.
+        // Hair and outfit pack models.
         {
             void* assetBundleLoaderAddr = Il2cppUtils::GetMethodPointer(
                     "Octo.dll", "Octo.Loader", "OctoAssetBundleLoader", "LoadFromCacheOrDownload",
