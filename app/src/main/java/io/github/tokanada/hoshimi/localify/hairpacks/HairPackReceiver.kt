@@ -22,20 +22,39 @@ object HairPackReceiver {
 
     private var lastExtra: String? = null
     private var appliedContent: Map<String, String>? = null
+    private var deferredExtra: String? = null
 
     /**
      * Called for every intent seen in the main game process, repeatedly for the same one. The first
      * list is applied, once per process. The game may already have loaded models by the time another
      * list arrives, so that one only asks for a restart. Without the extra the current files stay.
+     * The latest extra seen before the IPR config is ready is kept and applied once it is.
      */
     @Synchronized
-    fun onIntent(context: Context, intent: Intent?) {
+    fun onIntent(context: Context, intent: Intent?, iprConfigReady: Boolean = true) {
         try {
-            val extra = intent?.getStringExtra(HairPackFileList.EXTRA_NAME) ?: return
-            if (extra == lastExtra) return
-            lastExtra = extra
+            val intentExtra = intent?.getStringExtra(HairPackFileList.EXTRA_NAME)
+            val deferred = deferredExtra
+            // Before readiness, a newer intent replaces the deferred one. Once ready, the latest
+            // deferred intent is applied first, falling back to the activity's intentionally passed intent.
+            val extra = if (iprConfigReady) deferred ?: intentExtra ?: return
+            else intentExtra ?: deferred ?: return
+            if (extra == lastExtra) {
+                if (deferred != null) deferredExtra = null
+                return
+            }
 
             val list = HairPackFileList.parse(extra, AUTHORITY)
+
+            if (!iprConfigReady) {
+                // Not ready yet; keep the latest one to apply when initIprConfig finishes.
+                deferredExtra = extra
+                Log.i(TAG, "[HairPacks] IPR config not ready; deferring hair pack mirror")
+                return
+            }
+
+            if (deferred != null) deferredExtra = null
+            lastExtra = extra
             val applied = appliedContent
             if (applied == null) {
                 appliedContent = list.contentKey
@@ -47,7 +66,18 @@ object HairPackReceiver {
                 HoshimiHookMain.showToast(restartMessage(context))
             }
         }
+        catch (e: IllegalArgumentException) {
+            if (iprConfigReady) deferredExtra = null
+            val message = e.message.orEmpty()
+            if (message.contains("too many files") || message.contains("max")) {
+                Log.e(TAG, "[HairPacks] Hair pack list exceeds the limit, keeping the current files: $message", e)
+            }
+            else {
+                Log.e(TAG, "[HairPacks] Cannot read the hair pack list, keeping the current files", e)
+            }
+        }
         catch (t: Throwable) {
+            if (iprConfigReady) deferredExtra = null
             Log.e(TAG, "[HairPacks] Cannot read the hair pack list, keeping the current files", t)
         }
     }

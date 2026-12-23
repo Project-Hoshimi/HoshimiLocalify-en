@@ -186,7 +186,13 @@ fun <T> T.onClickStartGame(requestedPackage: String? = null) where T : Activity,
 
     putHairPacks(intent, gamePackageName)
 
-    startActivity(intent)
+    try {
+        startActivity(intent)
+    }
+    catch (e: Exception) {
+        Log.e(TAG, "Failed to start game activity", e)
+        Toast.makeText(this, "Failed to start game: ${e.message}", Toast.LENGTH_LONG).show()
+    }
 }
 
 /** Tells the game which hair pack files to use and lets it read exactly those files. */
@@ -201,6 +207,14 @@ private fun Activity.putHairPacks(intent: Intent, gamePackageName: String) {
             )
             grantUriPermission(gamePackageName, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             uri.toString()
+        }
+        if (list.files.size > HairPackFileList.MAX_FILES) {
+            val message = "Too many hair pack files (${list.files.size}); " +
+                "the maximum is ${HairPackFileList.MAX_FILES}. " +
+                "The game will keep its current hair packs."
+            Log.e(TAG, "Cannot send the hair packs to the game: $message")
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            return
         }
         intent.putExtra(HairPackFileList.EXTRA_NAME, list.toJson())
     }

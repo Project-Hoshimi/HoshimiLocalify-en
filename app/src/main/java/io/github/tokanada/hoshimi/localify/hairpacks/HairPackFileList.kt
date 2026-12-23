@@ -33,6 +33,7 @@ data class HairPackFileList(
         private val ICON_PATH = Regex("icons/img_hair_thumb_$ASSET\\.png")
         private val SHA256 = Regex("[0-9a-f]{64}")
         private const val MAX_PATH_LENGTH = 128
+        const val MAX_FILES = 200
 
         fun modelPath(asset: String) = "mdl_chr_${asset}_hair.unity3d"
         fun iconPath(asset: String) = "icons/img_hair_thumb_$asset.png"
@@ -46,6 +47,7 @@ data class HairPackFileList(
         fun parse(text: String, authority: String): HairPackFileList {
             val list = json.decodeFromString(serializer(), text)
             require(list.formatVersion == 1) { "unsupported version ${list.formatVersion}" }
+            require(list.files.size <= MAX_FILES) { "too many files (max $MAX_FILES)" }
             for (entry in list.files) {
                 val maxSize = when {
                     entry.path.length > MAX_PATH_LENGTH -> 0L

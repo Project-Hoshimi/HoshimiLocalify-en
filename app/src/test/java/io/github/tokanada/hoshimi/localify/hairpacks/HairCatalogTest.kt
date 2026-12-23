@@ -48,7 +48,10 @@ class HairCatalogTest {
         assertTrue(assets.size > 900)
         val entries = assets.flatMap { listOf(HairPackFileList.modelPath(it), HairPackFileList.iconPath(it)) }
             .map { HairPackFileEntry(it, "0".repeat(64), 1, "content://a/x") }
-        assertEquals(entries.size, HairPackFileList.parse(HairPackFileList(files = entries).toJson(), "a").files.size)
+        val parsedTotal = entries.chunked(200).sumOf { chunk ->
+            HairPackFileList.parse(HairPackFileList(files = chunk).toJson(), "a").files.size
+        }
+        assertEquals(entries.size, parsedTotal)
         val characters = assets.map { it.substringBefore('-') }.toSet()
         for (character in characters) {
             val labels = shipped.targets(character).map { shipped.label(it.asset) }

@@ -113,4 +113,12 @@ class HairPackMirrorTest {
         assertEquals(2, apply(entry(pathA, "one"), entry(pathB, "two")).copied)
         assertEquals(mapOf(pathA to "one", pathB to "two"), contents())
     }
+
+    @Test
+    fun emptyListDoesNotCreateFolder() {
+        assertFalse(folder.parentFile!!.exists())
+        val result = apply()
+        assertEquals(HairPackMirror.Result(0, 0, 0, 0), result)
+        assertFalse(folder.parentFile!!.exists())
+    }
 }

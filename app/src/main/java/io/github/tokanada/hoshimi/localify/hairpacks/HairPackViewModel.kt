@@ -9,6 +9,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.tokanada.hoshimi.localify.TAG
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -43,6 +45,7 @@ data class HairPacksUiState(
 
 class HairPackViewModel(application: Application) : AndroidViewModel(application) {
     private val store = HairPackStore(File(application.filesDir, HairPackStore.FOLDER_NAME))
+    private val operationMutex = Mutex()
 
     private val state = MutableStateFlow(HairPacksUiState())
     val uiState: StateFlow<HairPacksUiState> = state.asStateFlow()
@@ -108,20 +111,21 @@ class HairPackViewModel(application: Application) : AndroidViewModel(application
 
     /** Runs one store operation off the main thread, then refreshes the list and shows the result. */
     private fun launchOperation(importing: Boolean = false, action: (HairCatalog?) -> HairPackDialog?) {
-        if (state.value.busy) return
-        state.update { it.copy(busy = true, importing = importing, progress = -1f, dialog = null) }
         viewModelScope.launch {
-            val (dialog, packs) = withContext(Dispatchers.IO) {
-                val dialog = try {
-                    action(state.value.catalog)
+            operationMutex.withLock {
+                state.update { it.copy(busy = true, importing = importing, progress = -1f, dialog = null) }
+                val (dialog, packs) = withContext(Dispatchers.IO) {
+                    val dialog = try {
+                        action(state.value.catalog)
+                    }
+                    catch (e: Exception) {
+                        Log.w(TAG, "Hair pack operation failed", e)
+                        HairPackDialog.Failure(e)
+                    }
+                    dialog to runCatching { store.packs() }.getOrDefault(emptyList())
                 }
-                catch (e: Exception) {
-                    Log.w(TAG, "Hair pack operation failed", e)
-                    HairPackDialog.Failure(e)
-                }
-                dialog to runCatching { store.packs() }.getOrDefault(emptyList())
+                state.update { it.copy(packs = packs, busy = false, importing = false, dialog = dialog) }
             }
-            state.update { it.copy(packs = packs, busy = false, importing = false, dialog = dialog) }
         }
     }
 

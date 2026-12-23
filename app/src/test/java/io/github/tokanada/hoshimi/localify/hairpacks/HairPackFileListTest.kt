@@ -69,4 +69,21 @@ class HairPackFileListTest {
             HairPackFileList.parse("""{"formatVersion":2,"files":[]}""", authority)
         }
     }
+
+    @Test
+    fun rejectsMoreThan200Files() {
+        // Generate 201 unique paths that all match the asset regex: [a-z0-9]+(?:-[a-z0-9]+)*
+        // Use letter-based suffixes so digits don't appear in the asset name.
+        val letters = ('a'..'z').toList()
+        val tooMany = (0 until 201).map { i ->
+            val prefix = letters[i / 26]
+            val suffix = letters[i % 26]
+            val asset = "tst-hair-$prefix$suffix"
+            valid.copy(path = "mdl_chr_${asset}_hair.unity3d")
+        }.distinctBy { it.path }
+        assertEquals(201, tooMany.size)
+        assertThrows(IllegalArgumentException::class.java) { parse(*tooMany.toTypedArray()) }
+        val exact = tooMany.take(200)
+        parse(*exact.toTypedArray())
+    }
 }
