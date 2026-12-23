@@ -213,9 +213,9 @@ private fun Activity.putHairPacks(intent: Intent, gamePackageName: String) {
             uri.toString()
         }
         if (list.files.size > HairPackFileList.MAX_FILES) {
-            val message = "Too many hair pack files (${list.files.size}); " +
+            val message = "Too many pack files (${list.files.size}); " +
                 "the maximum is ${HairPackFileList.MAX_FILES}. " +
-                "The game will keep its current hair packs."
+                "The game will keep its current packs."
             Log.e(TAG, "Cannot send the hair packs to the game: $message")
             Toast.makeText(this, message, Toast.LENGTH_LONG).show()
             return

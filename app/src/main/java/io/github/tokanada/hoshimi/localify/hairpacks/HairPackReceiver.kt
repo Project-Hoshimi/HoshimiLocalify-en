@@ -102,8 +102,8 @@ object HairPackReceiver {
 
     private fun restartMessage(context: Context): String =
         when (context.resources.configuration.locales.get(0).language) {
-            "ko" -> "헤어 팩이 변경되었습니다. 적용하려면 게임을 완전히 재시작하세요."
-            "zh" -> "发型包已更改，请完全重启游戏以应用。"
-            else -> "Hair packs changed. Fully restart the game to apply them."
+            "ko" -> "의상이나 헤어스타일이 변경되었습니다. 게임을 완전히 재시작해야 적용됩니다."
+            "zh" -> "你的服装或发型已更改。需要完全重启游戏才能生效。"
+            else -> "Your outfits or hairstyles have changed. Fully restart the game to apply them."
         }
 }
