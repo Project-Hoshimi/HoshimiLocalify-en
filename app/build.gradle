@@ -165,4 +165,6 @@ dependencies {
     implementation(libs.shadowhook)
     compileOnly(libs.xposed.api)
     implementation(libs.kotlinx.serialization.json)
+
+    testImplementation(libs.junit)
 }

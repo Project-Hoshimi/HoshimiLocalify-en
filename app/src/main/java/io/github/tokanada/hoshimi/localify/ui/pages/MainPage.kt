@@ -44,6 +44,7 @@ import io.github.tokanada.hoshimi.localify.getProgramConfigState
 import io.github.tokanada.hoshimi.localify.getProgramLocalAPIResourceVersionState
 import io.github.tokanada.hoshimi.localify.models.IdolyprideConfig
 import io.github.tokanada.hoshimi.localify.ui.components.IPGroupConfirm
+import io.github.tokanada.hoshimi.localify.ui.pages.subPages.HairPackDialogs
 import io.github.tokanada.hoshimi.localify.ui.theme.HoshimiLocalifyTheme
 
 
@@ -96,7 +97,8 @@ fun MainUI(modifier: Modifier = Modifier, context: MainActivity? = null,
             Text(text = "${stringResource(R.string.current_resource_version)}: ${versionInfo[1]}", fontSize = 13.sp)
 
             SettingsTabs(modifier, listOf(stringResource(R.string.about), stringResource(R.string.home),
-                stringResource(R.string.advanced_settings), stringResource(R.string.private_server)),
+                stringResource(R.string.advanced_settings), stringResource(R.string.private_server),
+                stringResource(R.string.hair_packs)),
                 context = context, previewData = previewData, screenH = screenH)
         }
 
@@ -115,6 +117,10 @@ fun MainUI(modifier: Modifier = Modifier, context: MainActivity? = null,
                     }
                 }
             }
+        }
+
+        if (context != null) {
+            HairPackDialogs(context, screenH)
         }
 
         if (context != null && context.isOldModulePromptVisible()) {

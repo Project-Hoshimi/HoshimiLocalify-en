@@ -2,8 +2,12 @@ package io.github.tokanada.hoshimi.localify
 
 import android.app.Activity
 import android.content.Intent
+import android.util.Log
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import io.github.tokanada.hoshimi.localify.hairpacks.HairCatalog
+import io.github.tokanada.hoshimi.localify.hairpacks.HairPackFileList
+import io.github.tokanada.hoshimi.localify.hairpacks.HairPackStore
 import io.github.tokanada.hoshimi.localify.hookUtils.FilesChecker
 import io.github.tokanada.hoshimi.localify.mainUtils.json
 import io.github.tokanada.hoshimi.localify.models.IdolyprideConfig
@@ -181,5 +185,45 @@ fun <T> T.onClickStartGame(requestedPackage: String? = null) where T : Activity,
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
     }
 
-    startActivity(intent)
+    putHairPacks(intent, gamePackageName)
+
+    try {
+        startActivity(intent)
+    }
+    catch (e: Exception) {
+        Log.e(TAG, "Failed to start game activity", e)
+        Toast.makeText(this, "Failed to start game: ${e.message}", Toast.LENGTH_LONG).show()
+    }
+}
+
+/** Tells the game which hair pack files to use and lets it read exactly those files. */
+private fun Activity.putHairPacks(intent: Intent, gamePackageName: String) {
+    try {
+        val store = HairPackStore(File(filesDir, HairPackStore.FOLDER_NAME))
+        val catalog = assets.open(HairCatalog.ASSET_FILE).use { input ->
+            HairCatalog.parse(input.reader().readText())
+        }
+        val list = HairPackFileList.build(store.reconcileForLaunch(catalog), catalog) { pack, file ->
+            val uri = FileProvider.getUriForFile(
+                this,
+                "${BuildConfig.APPLICATION_ID}.fileprovider",
+                store.file(pack, file)
+            )
+            grantUriPermission(gamePackageName, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            uri.toString()
+        }
+        if (list.files.size > HairPackFileList.MAX_FILES) {
+            val message = "Too many pack files (${list.files.size}); " +
+                "the maximum is ${HairPackFileList.MAX_FILES}. " +
+                "The game will keep its current packs."
+            Log.e(TAG, "Cannot send the hair packs to the game: $message")
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            return
+        }
+        intent.putExtra(HairPackFileList.EXTRA_NAME, list.toJson())
+    }
+    catch (e: Exception) {
+        // Without the extra the game keeps the files it has.
+        Log.e(TAG, "Cannot send the hair packs to the game", e)
+    }
 }
