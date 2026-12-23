@@ -392,43 +392,54 @@ class HoshimiHookMain : IXposedHookLoadPackage, IXposedHookZygoteInit {
                 intent.getParcelableExtra<Uri>("resource_file")
             }
 
-            // Check files version and assets version and update
-            if (programConfig?.useBuiltInAssets == true &&
-                !(programConfig.useAPIAssets && dataUri != null)
-            ) {
-                FilesChecker.initAndCheck(activity.filesDir, modulePath)
-            }
+            try {
+                // Check files version and assets version and update
+                if (programConfig?.useBuiltInAssets == true &&
+                    !(programConfig.useAPIAssets && dataUri != null)
+                ) {
+                    FilesChecker.initAndCheck(activity.filesDir, modulePath)
+                }
 
-            // Force export assets files
-            if (initConfig?.forceExportResource == true) {
-                FilesChecker.updateFiles()
-            }
+                // Force export assets files
+                if (initConfig?.forceExportResource == true) {
+                    FilesChecker.updateFiles()
+                }
 
-            if (programConfig?.useAPIAssets == true) {
-                if (dataUri != null) {
-                    if (!externalFilesChecked) {
-                        externalFilesChecked = true
-                        // Log.d(TAG, "dataUri: $dataUri")
-                        val updated = FileHotUpdater.updateFilesFromZip(activity, dataUri, activity.filesDir,
-                            false)
-                        if (!updated && programConfig.useBuiltInAssets) {
-                            FilesChecker.cleanAssets()
+                if (programConfig?.useAPIAssets == true) {
+                    if (dataUri != null) {
+                        if (!externalFilesChecked) {
+                            externalFilesChecked = true
+                            // Log.d(TAG, "dataUri: $dataUri")
+                            val updated = FileHotUpdater.updateFilesFromZip(activity, dataUri, activity.filesDir,
+                                false)
+                            if (!updated && programConfig.useBuiltInAssets) {
+                                FilesChecker.cleanAssets()
+                                FilesChecker.initAndCheck(activity.filesDir, modulePath)
+                            }
+                        }
+                    }
+                    else if (programConfig.useAPIAssets) {
+                        if (!File(activity.filesDir, localizationFilesDir).exists() &&
+                            (initConfig?.forceExportResource == false)) {
+                            // Use API resources without checking built-in; if API resources are invalid and no plugin data in game, release built-in data
                             FilesChecker.initAndCheck(activity.filesDir, modulePath)
                         }
-        }
-                }
-                else if (programConfig.useAPIAssets) {
-                    if (!File(activity.filesDir, localizationFilesDir).exists() &&
-                        (initConfig?.forceExportResource == false)) {
-                        // Use API resources without checking built-in; if API resources are invalid and no plugin data in game, release built-in data
-                        FilesChecker.initAndCheck(activity.filesDir, modulePath)
                     }
                 }
             }
-
-            // All FilesChecker.initAndCheck calls are done; safe to mirror hair packs now.
-            iprConfigReady = true
-            if (mainProcess) HairPackReceiver.onIntent(activity, activity.intent, true)
+            finally {
+                // All FilesChecker.initAndCheck calls are done (or failed); safe to mirror hair packs now.
+                // Still unblock deferred hair packs so they are not left deferred forever.
+                iprConfigReady = true
+                if (mainProcess) {
+                    try {
+                        HairPackReceiver.onIntent(activity, activity.intent, true)
+                    }
+                    catch (t: Throwable) {
+                        Log.w(TAG, "[HairPacks] Cannot apply the deferred hair packs", t)
+                    }
+                }
+            }
 
             loadConfig(effectiveIprData)
             if (initConfig != null) NotificationLocalizer.updateConfig(activity, initConfig)
