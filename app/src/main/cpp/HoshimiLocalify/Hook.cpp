@@ -7522,84 +7522,85 @@ namespace HoshimiLocal::HookMain {
         return Local::GetResourceBytes(name + ".png", bytes) || Local::GetResourceBytes(name, bytes);
     }
 
-    // Hair pack icons (models/icons/<name>.png). They do not depend on Config::replaceImages and win
-    // over local-files images. They have their own caches and misses are never remembered, because
-    // the files are copied while the game is starting.
+    // Hair and outfit icons from packs (models/icons/<name>.png). They do not depend on
+    // Config::replaceImages and win over local-files images. They have their own caches and misses
+    // are never remembered, because the files are copied while the game is starting.
     // Each entry holds a strong il2cpp GC handle (il2cpp_gchandle_new with pinned=true) to keep the
     // managed wrapper alive.  Use 0 to mean "no handle".
-    std::unordered_map<std::string, uint32_t> hair_icon_sprite_cache;
-    std::unordered_map<std::string, uint32_t> hair_icon_texture_cache;
+    std::unordered_map<std::string, uint32_t> pack_icon_sprite_cache;
+    std::unordered_map<std::string, uint32_t> pack_icon_texture_cache;
 
-    // Returns the cached sprite for a hair pack icon name, or nullptr if not cached or dead.
+    // Returns the cached sprite for a pack icon name, or nullptr if not cached or dead.
     // Frees the handle and removes the entry if the object is dead.
-    void* GetAliveCachedHairIconSprite(const std::string& name) {
-        auto it = hair_icon_sprite_cache.find(name);
-        if (it == hair_icon_sprite_cache.end()) return nullptr;
+    void* GetAliveCachedPackIconSprite(const std::string& name) {
+        auto it = pack_icon_sprite_cache.find(name);
+        if (it == pack_icon_sprite_cache.end()) return nullptr;
         void* obj = UnityResolve::Invoke<void*, uint32_t>("il2cpp_gchandle_get_target", it->second);
         if (obj && IsUnityObjectAlive(obj)) return obj;
         // Dead entry: free handle and remove.
         if (it->second) UnityResolve::Invoke<void, uint32_t>("il2cpp_gchandle_free", it->second);
-        hair_icon_sprite_cache.erase(it);
+        pack_icon_sprite_cache.erase(it);
         return nullptr;
     }
 
-    // Returns the cached texture for a hair pack icon name, or nullptr if not cached or dead.
+    // Returns the cached texture for a pack icon name, or nullptr if not cached or dead.
     // Frees the handle and removes the entry if the object is dead.
-    void* GetAliveCachedHairIconTexture(const std::string& name) {
-        auto it = hair_icon_texture_cache.find(name);
-        if (it == hair_icon_texture_cache.end()) return nullptr;
+    void* GetAliveCachedPackIconTexture(const std::string& name) {
+        auto it = pack_icon_texture_cache.find(name);
+        if (it == pack_icon_texture_cache.end()) return nullptr;
         void* obj = UnityResolve::Invoke<void*, uint32_t>("il2cpp_gchandle_get_target", it->second);
         if (obj && IsUnityObjectAlive(obj)) return obj;
         // Dead entry: free handle and remove.
         if (it->second) UnityResolve::Invoke<void, uint32_t>("il2cpp_gchandle_free", it->second);
-        hair_icon_texture_cache.erase(it);
+        pack_icon_texture_cache.erase(it);
         return nullptr;
     }
 
-    bool HasHairPackIcons() {
+    bool HasPackIcons() {
         static const auto iconsPath = Local::GetBasePath() / "models" / "icons";
         std::error_code error;
         return std::filesystem::is_directory(iconsPath, error);
     }
 
-    bool LoadHairPackIconBytes(const std::string& name, std::vector<uint8_t>* bytes) {
+    bool LoadPackIconBytes(const std::string& name, std::vector<uint8_t>* bytes) {
         std::ifstream file(Local::GetBasePath() / "models" / "icons" / (name + ".png"), std::ios::binary);
         if (!file.is_open()) return false;
         bytes->assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
         return !file.bad() && !bytes->empty();
     }
 
-    bool IsHairThumbName(const std::string& name) {
-        return name.starts_with("img_hair_thumb_") && name.find('/') == std::string::npos;
+    bool IsPackIconName(const std::string& name) {
+        return (name.starts_with("img_hair_thumb_") || name.starts_with("img_cos_thumb_")) &&
+               name.find('/') == std::string::npos;
     }
 
-    void* GetHairPackIconSprite(const std::string& name, void* originalSprite) {
-        if (!IsHairThumbName(name)) return nullptr;
-        if (auto cachedSprite = GetAliveCachedHairIconSprite(name)) return cachedSprite;
+    void* GetPackIconSprite(const std::string& name, void* originalSprite) {
+        if (!IsPackIconName(name)) return nullptr;
+        if (auto cachedSprite = GetAliveCachedPackIconSprite(name)) return cachedSprite;
 
         std::vector<uint8_t> bytes;
-        if (!LoadHairPackIconBytes(name, &bytes)) return nullptr;
+        if (!LoadPackIconBytes(name, &bytes)) return nullptr;
         auto newSprite = CreateSpriteFromBytes(bytes, originalSprite);
         if (newSprite) {
             auto handle = UnityResolve::Invoke<uint32_t>("il2cpp_gchandle_new", newSprite, true);
             if (handle) {
-                hair_icon_sprite_cache[name] = handle;
+                pack_icon_sprite_cache[name] = handle;
             }
         }
         return newSprite;
     }
 
-    void* GetHairPackIconTexture(const std::string& name) {
-        if (!IsHairThumbName(name)) return nullptr;
-        if (auto cachedTexture = GetAliveCachedHairIconTexture(name)) return cachedTexture;
+    void* GetPackIconTexture(const std::string& name) {
+        if (!IsPackIconName(name)) return nullptr;
+        if (auto cachedTexture = GetAliveCachedPackIconTexture(name)) return cachedTexture;
 
         std::vector<uint8_t> bytes;
-        if (!LoadHairPackIconBytes(name, &bytes)) return nullptr;
+        if (!LoadPackIconBytes(name, &bytes)) return nullptr;
         auto newTexture = CreateTextureFromBytes(bytes);
         if (newTexture) {
             auto handle = UnityResolve::Invoke<uint32_t>("il2cpp_gchandle_new", newTexture, true);
             if (handle) {
-                hair_icon_texture_cache[name] = handle;
+                pack_icon_texture_cache[name] = handle;
             }
         }
         return newTexture;
@@ -7607,7 +7608,7 @@ namespace HoshimiLocal::HookMain {
 
     void* GetOrCreateReplacementSprite(const std::string& name, void* originalSprite, bool rememberMiss) {
         if (name.empty()) return nullptr;
-        if (auto iconSprite = GetHairPackIconSprite(name, originalSprite)) return iconSprite;
+        if (auto iconSprite = GetPackIconSprite(name, originalSprite)) return iconSprite;
         if (!Config::replaceImages) return nullptr;
         if (rememberMiss && sprite_negative_cache.contains(name)) return nullptr;
         if (auto cachedSprite = GetAliveCachedAsset(sprite_cache, name)) return cachedSprite;
@@ -7625,7 +7626,7 @@ namespace HoshimiLocal::HookMain {
 
     void* GetOrCreateReplacementTexture(const std::string& name, bool rememberMiss) {
         if (name.empty()) return nullptr;
-        if (auto iconTexture = GetHairPackIconTexture(name)) return iconTexture;
+        if (auto iconTexture = GetPackIconTexture(name)) return iconTexture;
         if (!Config::replaceImages) return nullptr;
         if (rememberMiss && sprite_negative_cache.contains(name)) return nullptr;
         if (auto cachedTexture = GetAliveCachedAsset(texture_cache, name)) return cachedTexture;
@@ -7643,7 +7644,7 @@ namespace HoshimiLocal::HookMain {
 
     DEFINE_HOOK(void, Graphic_OnEnable, (void* self)) {
         Graphic_OnEnable_Orig(self);
-        if (!Config::replaceImages && !HasHairPackIcons()) return;
+        if (!Config::replaceImages && !HasPackIcons()) return;
 
         auto klass = Il2cppUtils::get_class_from_instance(self);
         if (!klass) return;
@@ -7683,7 +7684,7 @@ namespace HoshimiLocal::HookMain {
 
     DEFINE_HOOK(void, Image_set_sprite, (void* self, void* value, void* method)) {
         if (applying_image_replacement) return Image_set_sprite_Orig(self, value, method);
-        if (!Config::replaceImages && !HasHairPackIcons()) return Image_set_sprite_Orig(self, value, method);
+        if (!Config::replaceImages && !HasPackIcons()) return Image_set_sprite_Orig(self, value, method);
         if (value) {
             std::string name = GetObjectName(value);
             if (!name.empty()) {
@@ -7703,7 +7704,7 @@ namespace HoshimiLocal::HookMain {
 
     DEFINE_HOOK(void, Image_set_overrideSprite, (void* self, void* value, void* method)) {
         if (applying_image_replacement) return Image_set_overrideSprite_Orig(self, value, method);
-        if (!Config::replaceImages && !HasHairPackIcons()) return Image_set_overrideSprite_Orig(self, value, method);
+        if (!Config::replaceImages && !HasPackIcons()) return Image_set_overrideSprite_Orig(self, value, method);
         if (value) {
             std::string name = GetObjectName(value);
             if (!name.empty()) {
@@ -7723,7 +7724,7 @@ namespace HoshimiLocal::HookMain {
 
     DEFINE_HOOK(void, RawImage_set_texture, (void* self, void* value, void* method)) {
         if (applying_image_replacement) return RawImage_set_texture_Orig(self, value, method);
-        if (!Config::replaceImages && !HasHairPackIcons()) return RawImage_set_texture_Orig(self, value, method);
+        if (!Config::replaceImages && !HasPackIcons()) return RawImage_set_texture_Orig(self, value, method);
         if (value) {
             std::string name = GetObjectName(value);
             if (!name.empty()) {
