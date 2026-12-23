@@ -7525,10 +7525,37 @@ namespace HoshimiLocal::HookMain {
     // Hair pack icons (models/icons/<name>.png). They do not depend on Config::replaceImages and win
     // over local-files images. They have their own caches and misses are never remembered, because
     // the files are copied while the game is starting.
-    std::unordered_map<std::string, void*> hair_icon_sprite_cache;
-    std::unordered_map<std::string, void*> hair_icon_texture_cache;
+    // Each entry holds a strong il2cpp GC handle (il2cpp_gchandle_new with pinned=true) to keep the
+    // managed wrapper alive.  Use 0 to mean "no handle".
+    std::unordered_map<std::string, uint32_t> hair_icon_sprite_cache;
+    std::unordered_map<std::string, uint32_t> hair_icon_texture_cache;
 
-    // The icons folder exists only while an enabled hair pack has icons.
+    // Returns the cached sprite for a hair pack icon name, or nullptr if not cached or dead.
+    // Frees the handle and removes the entry if the object is dead.
+    void* GetAliveCachedHairIconSprite(const std::string& name) {
+        auto it = hair_icon_sprite_cache.find(name);
+        if (it == hair_icon_sprite_cache.end()) return nullptr;
+        void* obj = UnityResolve::Invoke<void*, uint32_t>("il2cpp_gchandle_get_target", it->second);
+        if (obj && IsUnityObjectAlive(obj)) return obj;
+        // Dead entry: free handle and remove.
+        if (it->second) UnityResolve::Invoke<void, uint32_t>("il2cpp_gchandle_free", it->second);
+        hair_icon_sprite_cache.erase(it);
+        return nullptr;
+    }
+
+    // Returns the cached texture for a hair pack icon name, or nullptr if not cached or dead.
+    // Frees the handle and removes the entry if the object is dead.
+    void* GetAliveCachedHairIconTexture(const std::string& name) {
+        auto it = hair_icon_texture_cache.find(name);
+        if (it == hair_icon_texture_cache.end()) return nullptr;
+        void* obj = UnityResolve::Invoke<void*, uint32_t>("il2cpp_gchandle_get_target", it->second);
+        if (obj && IsUnityObjectAlive(obj)) return obj;
+        // Dead entry: free handle and remove.
+        if (it->second) UnityResolve::Invoke<void, uint32_t>("il2cpp_gchandle_free", it->second);
+        hair_icon_texture_cache.erase(it);
+        return nullptr;
+    }
+
     bool HasHairPackIcons() {
         static const auto iconsPath = Local::GetBasePath() / "models" / "icons";
         std::error_code error;
@@ -7548,23 +7575,33 @@ namespace HoshimiLocal::HookMain {
 
     void* GetHairPackIconSprite(const std::string& name, void* originalSprite) {
         if (!IsHairThumbName(name)) return nullptr;
-        if (auto cachedSprite = GetAliveCachedAsset(hair_icon_sprite_cache, name)) return cachedSprite;
+        if (auto cachedSprite = GetAliveCachedHairIconSprite(name)) return cachedSprite;
 
         std::vector<uint8_t> bytes;
         if (!LoadHairPackIconBytes(name, &bytes)) return nullptr;
         auto newSprite = CreateSpriteFromBytes(bytes, originalSprite);
-        if (newSprite) hair_icon_sprite_cache[name] = newSprite;
+        if (newSprite) {
+            auto handle = UnityResolve::Invoke<uint32_t>("il2cpp_gchandle_new", newSprite, true);
+            if (handle) {
+                hair_icon_sprite_cache[name] = handle;
+            }
+        }
         return newSprite;
     }
 
     void* GetHairPackIconTexture(const std::string& name) {
         if (!IsHairThumbName(name)) return nullptr;
-        if (auto cachedTexture = GetAliveCachedAsset(hair_icon_texture_cache, name)) return cachedTexture;
+        if (auto cachedTexture = GetAliveCachedHairIconTexture(name)) return cachedTexture;
 
         std::vector<uint8_t> bytes;
         if (!LoadHairPackIconBytes(name, &bytes)) return nullptr;
         auto newTexture = CreateTextureFromBytes(bytes);
-        if (newTexture) hair_icon_texture_cache[name] = newTexture;
+        if (newTexture) {
+            auto handle = UnityResolve::Invoke<uint32_t>("il2cpp_gchandle_new", newTexture, true);
+            if (handle) {
+                hair_icon_texture_cache[name] = handle;
+            }
+        }
         return newTexture;
     }
 
