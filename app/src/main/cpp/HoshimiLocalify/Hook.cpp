@@ -651,6 +651,7 @@ namespace HoshimiLocal::HookMain {
     void UpdatePhoneSubtitleOverlay();
     void UpdateTalkHistoryTitleMarquees();
     bool SetObjectName(void* obj, const std::string& name);
+    std::string GetObjectName(void* obj);
 
     DEFINE_HOOK(void, EndCameraRendering, (void* ctx, void* camera, void* method)) {
         EndCameraRendering_Orig(ctx, camera, method);
@@ -717,7 +718,6 @@ namespace HoshimiLocal::HookMain {
         std::string name;        // the name the game asked for
         std::string realName;    // the name given to Unity instead; empty when not replaced
         bool nullLogged = false; // the null-result error for this request was logged
-        bool handled = false;    // a result arrived; remove the entry without logging again
     };
     std::unordered_map<void*, LoadHistoryEntry> loadHistory{};
     std::mutex loadHistoryMutex{};
@@ -760,8 +760,10 @@ namespace HoshimiLocal::HookMain {
         }
         // Overwrite: a finished request's address can be reused by a new one.
         if (ret) {
+            const bool track = !realName.empty() || Config::debugImageResourceLog;
             std::lock_guard lock(loadHistoryMutex);
-            loadHistory.insert_or_assign(ret, LoadHistoryEntry{nameStr, realName});
+            if (track) loadHistory.insert_or_assign(ret, LoadHistoryEntry{nameStr, realName});
+            else loadHistory.erase(ret);
         }
         return ret;
     }
@@ -769,60 +771,53 @@ namespace HoshimiLocal::HookMain {
     DEFINE_HOOK(void*, AssetBundleRequest_GetResult, (void* self)) {
         auto result = AssetBundleRequest_GetResult_Orig(self);
         std::string name, realName;
-        bool needRename = false, logNull = false;
+        bool hasEntry = false, logNull = false;
         {
             std::lock_guard lock(loadHistoryMutex);
             if (const auto iter = loadHistory.find(self); iter != loadHistory.end()) {
                 auto& entry = iter->second;
-                if (entry.handled) {
-                    // The request was already completed or failed: drop its entry now.
-                    loadHistory.erase(iter);
-                } else {
+                if (result) {
+                    // The request produced a result: it is complete, copy and drop its entry now.
                     name = entry.name;
                     realName = entry.realName;
-                    if (result && !realName.empty() && name.ends_with("_body")) {
-                        // The game reads the character code from the body's object name, and story
-                        // photos are uploaded with that character. Give a body built for another
-                        // outfit the requested name.
-                        needRename = true;
-                    } else if (result) {
-                        entry.handled = true;
-                    } else if (!entry.nullLogged && !realName.empty()) {
-                        // The result is null while the request has not completed yet: log once per
-                        // request and keep the entry so a later completed result is still handled.
-                        entry.nullLogged = true;
-                        logNull = true;
-                    }
+                    hasEntry = true;
+                    loadHistory.erase(iter);
+                } else if (!entry.nullLogged && !entry.realName.empty()) {
+                    // The result is null while the request has not completed yet: log once per
+                    // request and keep the entry so a later completed result is still handled.
+                    entry.nullLogged = true;
+                    name = entry.name;
+                    realName = entry.realName;
+                    logNull = true;
                 }
             }
         }
         if (logNull) {
             Log::ErrorFmt("[ModelReplace] asset %s: loading %s returned null", name.c_str(), realName.c_str());
         }
-        if (needRename) {
-            // The managed rename call runs without the lock held.
-            if (SetObjectName(result, name)) {
-                std::lock_guard lock(loadHistoryMutex);
-                if (const auto iter = loadHistory.find(self); iter != loadHistory.end()) {
-                    iter->second.handled = true;
-                }
-            } else {
-                // The replacement cannot be renamed, so it can no longer be used: keep the
-                // original for this body for the rest of the process.
-                Log::ErrorFmt("[ModelReplace] asset %s: failed to rename %s", name.c_str(), realName.c_str());
-                ModelReplaceNames::AddFailedRename(name);
-                std::lock_guard lock(loadHistoryMutex);
-                if (const auto iter = loadHistory.find(self); iter != loadHistory.end()) {
-                    iter->second.handled = true;
+        if (hasEntry) {
+            // The game reads the character code from the body's object name, and story photos
+            // are uploaded with that character. Give a body built for another outfit the
+            // requested name, but only when its own plain name differs from the requested one.
+            if (!realName.empty() && name.ends_with("_body")) {
+                const auto realStem = GetAssetStem(realName);
+                if (realStem != name && GetObjectName(result) == realStem) {
+                    // The managed rename call runs without the lock held.
+                    if (!SetObjectName(result, name)) {
+                        // The replacement cannot be renamed, so it can no longer be used: keep
+                        // the original for this body for the rest of the process.
+                        Log::ErrorFmt("[ModelReplace] asset %s: failed to rename %s", name.c_str(), realName.c_str());
+                        ModelReplaceNames::AddFailedRename(name);
+                    }
                 }
             }
-        }
-        if (Config::debugImageResourceLog) {
-            // The result is null when the bundle has no asset with the requested name.
-            const auto assetClass = result ? Il2cppUtils::get_class_from_instance(result) : nullptr;
-            const char* typeName = assetClass ? static_cast<Il2cppUtils::Il2CppClassHead*>(assetClass)->name : "<null>";
-            Log::DebugFmt("ResourceDebug[AssetBundleRequest.GetResult]: asset=%s type=%s",
-                          name.c_str(), typeName);
+            if (Config::debugImageResourceLog) {
+                // The result is null when the bundle has no asset with the requested name.
+                const auto assetClass = result ? Il2cppUtils::get_class_from_instance(result) : nullptr;
+                const char* typeName = assetClass ? static_cast<Il2cppUtils::Il2CppClassHead*>(assetClass)->name : "<null>";
+                Log::DebugFmt("ResourceDebug[AssetBundleRequest.GetResult]: asset=%s type=%s",
+                              name.c_str(), typeName);
+            }
         }
         return result;
     }
