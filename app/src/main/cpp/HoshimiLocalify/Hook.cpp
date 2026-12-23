@@ -673,25 +673,83 @@ namespace HoshimiLocal::HookMain {
         return Unity_set_targetFrameRate_Orig(configFps == 0 ? value: configFps);
     }
 
-    std::unordered_map<void*, std::string> loadHistory{};
+    // Asset names inside replacement model bundles: requested name -> container path in the bundle.
+    // Holds only names that differ and whose latest load used a replacement bundle.
+    namespace ModelReplaceNames {
+        std::mutex mutex{};
+        std::unordered_map<std::string, std::string> realNames{};
+
+        void Set(const std::string& requestedName, const std::string& realName) {
+            std::lock_guard lock(mutex);
+            if (requestedName == realName) realNames.erase(requestedName);
+            else realNames.insert_or_assign(requestedName, realName);
+        }
+
+        void Remove(const std::string& requestedName) {
+            std::lock_guard lock(mutex);
+            realNames.erase(requestedName);
+        }
+
+        // Returns an empty string when the name is not replaced.
+        std::string Find(const std::string& requestedName) {
+            std::lock_guard lock(mutex);
+            const auto iter = realNames.find(requestedName);
+            return iter != realNames.end() ? iter->second : std::string();
+        }
+    }
+
+    struct LoadHistoryEntry {
+        std::string name;      // the name the game asked for
+        std::string realName;  // the name given to Unity instead; empty when not replaced
+    };
+    std::unordered_map<void*, LoadHistoryEntry> loadHistory{};
 
     DEFINE_HOOK(void*, AssetBundle_LoadAssetAsync, (void* self, Il2cppString* name, void* type)) {
-        if (Config::debugImageResourceLog && name) {
-            Log::DebugFmt("ResourceDebug[AssetBundle.LoadAssetAsync]: asset=%s", name->ToString().c_str());
+        if (!name) return AssetBundle_LoadAssetAsync_Orig(self, name, type);
+
+        const auto nameStr = name->ToString();
+        if (Config::debugImageResourceLog) {
+            Log::DebugFmt("ResourceDebug[AssetBundle.LoadAssetAsync]: asset=%s", nameStr.c_str());
         }
-        auto ret = AssetBundle_LoadAssetAsync_Orig(self, name, type);
-        if (ret && name) loadHistory.emplace(ret, name->ToString());
+
+        auto realName = ModelReplaceNames::Find(nameStr);
+        Il2cppString* loadName = name;
+        uint32_t loadNameHandle = 0;
+        if (!realName.empty()) {
+            if (const auto newName = Il2cppString::New(realName)) {
+                loadName = newName;
+                // Root the new string until Unity has read it.
+                loadNameHandle = UnityResolve::Invoke<uint32_t>("il2cpp_gchandle_new", static_cast<void*>(newName), true);
+                Log::InfoFmt("[ModelReplace] asset %s requested, loading %s", nameStr.c_str(), realName.c_str());
+            } else {
+                Log::ErrorFmt("[ModelReplace] asset %s: failed to allocate the name %s", nameStr.c_str(), realName.c_str());
+                realName.clear();
+            }
+        }
+
+        auto ret = AssetBundle_LoadAssetAsync_Orig(self, loadName, type);
+        if (loadNameHandle) UnityResolve::Invoke<void>("il2cpp_gchandle_free", loadNameHandle);
+        if (!ret && !realName.empty()) {
+            Log::ErrorFmt("[ModelReplace] asset %s: LoadAssetAsync returned null for %s", nameStr.c_str(), realName.c_str());
+        }
+        // Overwrite: a finished request's address can be reused by a new one.
+        if (ret) loadHistory.insert_or_assign(ret, LoadHistoryEntry{nameStr, realName});
         return ret;
     }
 
     DEFINE_HOOK(void*, AssetBundleRequest_GetResult, (void* self)) {
         auto result = AssetBundleRequest_GetResult_Orig(self);
         if (const auto iter = loadHistory.find(self); iter != loadHistory.end()) {
-            const auto name = iter->second;
+            const auto [name, realName] = iter->second;
             loadHistory.erase(iter);
 
+            if (!result && !realName.empty()) {
+                Log::ErrorFmt("[ModelReplace] asset %s: loading %s returned null", name.c_str(), realName.c_str());
+            }
+
             if (Config::debugImageResourceLog) {
-                const auto assetClass = Il2cppUtils::get_class_from_instance(result);
+                // The result is null when the bundle has no asset with the requested name.
+                const auto assetClass = result ? Il2cppUtils::get_class_from_instance(result) : nullptr;
                 const char* typeName = assetClass ? static_cast<Il2cppUtils::Il2CppClassHead*>(assetClass)->name : "<null>";
                 Log::DebugFmt("ResourceDebug[AssetBundleRequest.GetResult]: asset=%s type=%s",
                               name.c_str(), typeName);
@@ -7629,6 +7687,35 @@ namespace HoshimiLocal::HookMain {
         return OctoResourceLoader_LoadFromCacheOrDownload_Orig(self, resourceName, onComplete, onProgress, method);
     }
 
+    // Reads the container path of the single hair model in a replacement bundle from the
+    // GetAllAssetNames result. Returns false and sets failure when the bundle must not be used.
+    bool ReadHairAssetName(UnityResolve::UnityType::Array<Il2cppString*>* assetNames,
+                           std::string* assetPath, std::string* failure) {
+        if (!assetNames) {
+            *failure = "GetAllAssetNames returned null";
+            return false;
+        }
+        if (assetNames->max_length != 1) {
+            *failure = "expected exactly one asset, found " + std::to_string(assetNames->max_length);
+            return false;
+        }
+        const auto managedPath = assetNames->At(0);
+        *assetPath = managedPath ? managedPath->ToString() : std::string();
+
+        // Check the file name only: the path may include folders and an extension.
+        auto stem = assetPath->substr(assetPath->find_last_of('/') + 1);
+        stem = stem.substr(0, stem.find_last_of('.'));
+        constexpr std::string_view prefix = "mdl_chr_";
+        constexpr std::string_view suffix = "_hair";
+        if (stem.size() <= prefix.size() + suffix.size() ||
+            stem.compare(0, prefix.size(), prefix) != 0 ||
+            stem.compare(stem.size() - suffix.size(), suffix.size(), suffix) != 0) {
+            *failure = "asset is not a hair model: " + *assetPath;
+            return false;
+        }
+        return true;
+    }
+
     DEFINE_HOOK(void, OctoAssetBundleLoader_LoadFromCacheOrDownload,
                 (void* self, Il2cppString* assetBundleName, void* onComplete, void* onProgress, void* method)) {
 
@@ -7653,34 +7740,54 @@ namespace HoshimiLocal::HookMain {
             return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
         }
 
+        // The game asks the bundle for an asset with the bundle's own name, without the extension.
+        const auto requestedAsset = name.substr(0, name.size() - 8);
+
+        // An official bundle must be asked for its own name, so forget any replacement name first.
+        const auto useOriginal = [&]() {
+            ModelReplaceNames::Remove(requestedAsset);
+            OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
+        };
+
         // Resolve and validate everything needed before loading so a loaded bundle is never leaked.
         if (!onComplete) {
             Log::ErrorFmt("[ModelReplace] %s: onComplete is null, using original", name.c_str());
-            return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
+            return useOriginal();
         }
         const auto onComplete_klass = Il2cppUtils::get_class_from_instance(onComplete);
         if (!onComplete_klass) {
             Log::ErrorFmt("[ModelReplace] %s: onComplete class not found, using original", name.c_str());
-            return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
+            return useOriginal();
         }
         const auto onComplete_invoke_mtd = Il2cppUtils::il2cpp_class_get_method_from_name(
                 onComplete_klass, "Invoke", 2);
         if (!onComplete_invoke_mtd || !onComplete_invoke_mtd->methodPointer) {
             Log::ErrorFmt("[ModelReplace] %s: onComplete.Invoke(2) not found or has no method pointer, using original", name.c_str());
-            return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
+            return useOriginal();
         }
 
         static auto byteKlass = Il2cppUtils::GetClass("mscorlib.dll", "System", "Byte");
         if (!byteKlass) {
             Log::ErrorFmt("[ModelReplace] %s: System.Byte class not found, using original", name.c_str());
-            return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
+            return useOriginal();
         }
         using LoadFromMemoryInternal_t = void* (*)(void*, uint32_t);
         static auto LoadFromMemory_Internal = reinterpret_cast<LoadFromMemoryInternal_t>(
                 Il2cppUtils::il2cpp_resolve_icall("UnityEngine.AssetBundle::LoadFromMemory_Internal(System.Byte[],System.UInt32)"));
         if (!LoadFromMemory_Internal) {
             Log::ErrorFmt("[ModelReplace] %s: AssetBundle.LoadFromMemory_Internal icall not found, using original", name.c_str());
-            return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
+            return useOriginal();
+        }
+
+        using GetAllAssetNames_t = UnityResolve::UnityType::Array<Il2cppString*>* (*)(void*);
+        static auto GetAllAssetNames = reinterpret_cast<GetAllAssetNames_t>(
+                Il2cppUtils::il2cpp_resolve_icall("UnityEngine.AssetBundle::GetAllAssetNames()"));
+        using Unload_t = void (*)(void*, bool);
+        static auto Unload = reinterpret_cast<Unload_t>(
+                Il2cppUtils::il2cpp_resolve_icall("UnityEngine.AssetBundle::Unload(System.Boolean)"));
+        if (!GetAllAssetNames || !Unload) {
+            Log::ErrorFmt("[ModelReplace] %s: AssetBundle.GetAllAssetNames or Unload icall not found, using original", name.c_str());
+            return useOriginal();
         }
 
         void* il2cppBytes = nullptr;
@@ -7724,14 +7831,24 @@ namespace HoshimiLocal::HookMain {
 
         if (!il2cppBytes) {
             Log::ErrorFmt("[ModelReplace] %s: %s, using original", name.c_str(), failure.c_str());
-            return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
+            return useOriginal();
         }
 
         void* bundle = LoadFromMemory_Internal(il2cppBytes, 0);
         if (!bundle) {
             Log::ErrorFmt("[ModelReplace] %s: LoadFromMemory_Internal returned null, using original", name.c_str());
-            return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
+            return useOriginal();
         }
+
+        // The file may be built for another hair, so its asset can have a different name.
+        std::string assetPath;
+        if (!ReadHairAssetName(GetAllAssetNames(bundle), &assetPath, &failure)) {
+            Unload(bundle, true);
+            Log::ErrorFmt("[ModelReplace] %s: %s, using original", name.c_str(), failure.c_str());
+            return useOriginal();
+        }
+        // Set before onComplete: the game may ask for the asset from inside the callback.
+        ModelReplaceNames::Set(requestedAsset, assetPath);
 
         // Invoke onComplete with the bundle, null (LoadError) and the trailing MethodInfo.
         const auto onComplete_invoke = reinterpret_cast<void (*)(void*, void*, void*, void*)>(
