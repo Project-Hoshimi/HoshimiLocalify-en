@@ -200,7 +200,8 @@ class HairPackStore(private val root: File) {
     private fun checkModelsNotInstalled(pack: InstalledHairPack, packs: List<InstalledHairPack>) {
         val own = pack.models.map { it.name to it.file } +
             pack.chibi?.let { chibi ->
-                listOf(chibi.target to chibi.texture, chibi.target to chibi.atlas, chibi.target to chibi.skeleton)
+                val name = chibi.target ?: pack.name
+                listOf(name to chibi.texture, name to chibi.atlas, name to chibi.skeleton)
             }.orEmpty()
         for (other in packs) {
             if (other.id == pack.id) continue

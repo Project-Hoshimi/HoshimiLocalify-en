@@ -194,6 +194,20 @@ class HairPackMirrorTest {
     }
 
     @Test
+    fun outfitAndHairChibiOfTheSameAssetAreSeparate() {
+        val hair = chibi("hair")
+        val outfitPaths = chibiPaths.map { it.replace("_hair_", "_cos_") }
+        val outfit = outfitPaths.map { entry(it, "outfit $it") }
+        assertEquals(HairPackMirror.Result(6, 0, 0, 0), apply(*(hair + outfit).toTypedArray()))
+
+        // A failing file removes the three outfit files and leaves the hair's.
+        val next = outfitPaths.map { entry(it, "next $it") }
+        sources.remove(next[2].uri)
+        assertEquals(HairPackMirror.Result(0, 3, 3, 3), apply(*(hair + next).toTypedArray()))
+        assertEquals(chibiPaths.toSet(), contents().keys)
+    }
+
+    @Test
     fun emptyListDoesNotCreateFolder() {
         assertFalse(folder.parentFile!!.exists())
         val result = apply()

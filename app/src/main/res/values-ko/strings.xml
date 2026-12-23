@@ -176,6 +176,7 @@
     <string name="hair_pack_hair_not_used">다른 의상들이 이 헤어스타일을 함께 쓰기 때문에 이 팩의 헤어는 사용되지 않습니다.</string>
     <string name="hair_pack_body_shared">같은 모델을 쓰는 다른 의상도 함께 바뀝니다.</string>
     <string name="hair_pack_chibi_not_active">이 팩의 치비는 “%1$s” 헤어스타일용으로 제작되었기 때문에 원본 상태를 유지합니다.</string>
+    <string name="hair_pack_chibi_shared">같은 치비를 쓰는 다른 의상도 함께 바뀝니다.</string>
     <string name="hair_pack_chibi_accessories">치비의 액세서리는 이 선택을 따르지 않습니다.</string>
     <string name="hair_pack_switched_off">\"%1$s\" 대상은 이미 \"%2$s\" 팩이 교체하고 있습니다. 선택은 저장되었지만 이 팩은 꺼졌습니다.</string>
     <string name="hair_pack_list_reset">설치된 팩 목록을 읽을 수 없어 초기화했습니다. 팩을 다시 가져와 주세요.</string>
@@ -205,7 +206,7 @@
     <string name="hair_pack_error_no_target">먼저 이 팩이 교체할 대상을 선택하세요(변경).</string>
     <string name="hair_pack_error_bad_assignment">이 팩에서는 선택할 수 없는 조합입니다.</string>
     <string name="hair_pack_error_pack_not_found">이 팩은 더 이상 설치되어 있지 않습니다.</string>
-    <string name="hair_pack_error_chibi_not_allowed">헤어 팩에만 치비를 넣을 수 있습니다.</string>
+    <string name="hair_pack_error_chibi_target_not_allowed">의상 팩의 치비에는 대상을 지정할 수 없습니다. 치비는 항상 선택한 의상을 따릅니다.</string>
     <string name="hair_pack_error_bad_chibi_target">치비 대상이 이 캐릭터의 헤어스타일이 아닙니다: %1$s</string>
     <string name="hair_pack_error_outfit_roles">의상 팩에는 바디 모델 하나와 헤어 모델을 최대 하나까지 넣을 수 있으며, 다른 모델은 넣을 수 없습니다.</string>
     <string name="hair_pack_error_icon_not_body">의상 팩에서는 바디 모델에만 아이콘을 넣을 수 있습니다: %1$s</string>

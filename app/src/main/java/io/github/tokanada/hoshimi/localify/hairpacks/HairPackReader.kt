@@ -230,10 +230,16 @@ class HairPackReader(
                 if (manifest.models.count { it.role == HairModelRole.MAIN } != 1) {
                     throw HairPackException(HairPackError.MAIN_MODEL_COUNT)
                 }
-                manifest.chibi?.let { validateChibi(manifest.character, it) }
+                manifest.chibi?.let { chibi ->
+                    val target = chibi.target ?: throw HairPackException(HairPackError.MANIFEST_INVALID)
+                    if (!target.startsWith("${manifest.character}-") || !ASSET_REGEX.matches(target) ||
+                        catalog.target(manifest.character, target) == null) {
+                        throw HairPackException(HairPackError.BAD_CHIBI_TARGET, target)
+                    }
+                    validateChibiFiles(chibi)
+                }
             }
             HairPackType.OUTFIT -> {
-                if (manifest.chibi != null) throw HairPackException(HairPackError.CHIBI_NOT_ALLOWED)
                 val bodies = manifest.models.count { it.role == HairModelRole.BODY }
                 val hairModels = manifest.models.count { it.role == HairModelRole.HAIR }
                 if (bodies != 1 || hairModels > 1 ||
@@ -243,15 +249,16 @@ class HairPackReader(
                 manifest.models.firstOrNull { it.role != HairModelRole.BODY && it.icon != null }?.let {
                     throw HairPackException(HairPackError.ICON_NOT_BODY, it.icon!!)
                 }
+                manifest.chibi?.let { chibi ->
+                    // The chibi follows the outfit chosen for the body.
+                    if (chibi.target != null) throw HairPackException(HairPackError.CHIBI_TARGET_NOT_ALLOWED)
+                    validateChibiFiles(chibi)
+                }
             }
         }
     }
 
-    private fun validateChibi(character: String, chibi: HairPackManifestChibi) {
-        if (!chibi.target.startsWith("$character-") || !ASSET_REGEX.matches(chibi.target) ||
-            catalog.target(character, chibi.target) == null) {
-            throw HairPackException(HairPackError.BAD_CHIBI_TARGET, chibi.target)
-        }
+    private fun validateChibiFiles(chibi: HairPackManifestChibi) {
         val paths = listOf(chibi.texture, chibi.atlas, chibi.skeleton)
         val duplicate = paths.groupingBy { it }.eachCount().entries.firstOrNull { it.value > 1 }?.key
         if (duplicate != null) throw HairPackException(HairPackError.DUPLICATE_FILE, duplicate)

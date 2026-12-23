@@ -255,13 +255,23 @@ internal fun OutfitInfo(pack: InstalledHairPack, catalog: HairCatalog?, target: 
     }
 }
 
-/** Notes shown for a pack with a chibi: whether it is active and whether accessories follow the choice. */
+/**
+ * Notes shown for a pack with a chibi: whether it is active and whether accessories follow the
+ * choice; for outfit packs whether other outfits share the chibi.
+ */
 @Composable
 internal fun ChibiInfo(pack: InstalledHairPack,
                        catalog: HairCatalog?,
                        target: String?,
                        slots: Map<String, String>) {
     if (!pack.hasChibi || target == null) return
+    if (pack.isOutfit) {
+        if (catalog != null && pack.copy(target = target).isChibiShared(catalog)) {
+            Text(text = stringResource(R.string.hair_pack_chibi_shared),
+                fontSize = 13.sp, color = Color.Gray)
+        }
+        return
+    }
     val chibiTarget = pack.chibi?.target ?: return
     if (!pack.isChibiActive(target)) {
         Text(text = stringResource(R.string.hair_pack_chibi_not_active,

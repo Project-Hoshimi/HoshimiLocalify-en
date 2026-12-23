@@ -251,6 +251,64 @@ class HairPackReaderTest {
     }
 
     @Test
+    fun readsOutfitPacksWithAChibi() {
+        val staged = read(outfitPack("pack", content = "c", chibi = true))
+        val pack = staged.pack
+        assertTrue(pack.isOutfit)
+        assertTrue(pack.hasChibi)
+        val chibi = pack.chibi!!
+        assertNull(chibi.target)
+        assertEquals(listOf("c chibi texture", "c chibi atlas", "c chibi skeleton").map { sha256(model(it)) },
+            listOf(chibi.texture, chibi.atlas, chibi.skeleton).map { it.sha256 })
+        assertEquals(setOf("body.unity3d", "body.png", "hair.unity3d", "_chibi_texture.unity3d",
+            "_chibi_atlas.unity3d", "_chibi_skeleton.unity3d"), staged.folder.list()!!.toSet())
+        // It follows the chosen outfit.
+        assertFalse(pack.isChibiActive())
+        assertTrue(pack.isChibiActive("tst-cos-00"))
+        assertTrue(pack.isChibiActive("tst-cos-01"))
+    }
+
+    @Test
+    fun validatesTheChibiOfOutfitPacks() {
+        fun pack(chibi: String, vararg files: Pair<String, ByteArray>) = zip(
+            "pack.json" to packJson(modelJson("body", "body"), version = 2, type = "outfit", chibi = chibi).toByteArray(),
+            "models/body.unity3d" to model("body"), *files)
+        val json = chibiJson(target = null)
+        val texture = "chibi/tex.unity3d" to model("t")
+        val atlas = "chibi/atlas.unity3d" to model("a")
+        val skeleton = "chibi/skel.unity3d" to model("s")
+        read(pack(json, texture, atlas, skeleton))
+
+        for (target in listOf("tst-cos-00", "tst-hair-00", "")) {
+            assertError(HairPackError.CHIBI_TARGET_NOT_ALLOWED) {
+                read(pack(chibiJson(target = target), texture, atlas, skeleton))
+            }
+        }
+        assertError(HairPackError.MANIFEST_INVALID) {
+            read(pack("""{"texture":"chibi/tex.unity3d","atlas":"chibi/atlas.unity3d"}""", texture, atlas))
+        }
+        assertError(HairPackError.DUPLICATE_FILE, "same") {
+            read(pack(chibiJson(target = null, texture = "same", atlas = "same"), skeleton))
+        }
+        assertError(HairPackError.FILE_MISSING, "chibi/skel.unity3d") { read(pack(json, texture, atlas)) }
+        assertError(HairPackError.NOT_A_MODEL, "chibi/atlas.unity3d") {
+            read(pack(json, texture, "chibi/atlas.unity3d" to "junk".toByteArray(), skeleton))
+        }
+        assertError(HairPackError.SAME_MODEL_TWICE, "chibi/tex.unity3d") {
+            read(pack(json, "chibi/tex.unity3d" to model("body"), atlas, skeleton))
+        }
+        assertError(HairPackError.FILE_TOO_LARGE, "chibi/tex.unity3d") {
+            read(pack(json, "chibi/tex.unity3d" to model("t").copyOf(HairPackReader.MAX_CHIBI_BYTES.toInt() + 1),
+                atlas, skeleton))
+        }
+        // The target stays required for hair packs.
+        assertError(HairPackError.MANIFEST_INVALID) {
+            read(packWith(packJson(modelJson("main", "main"), version = 2, type = "hair", chibi = json),
+                texture, atlas, skeleton))
+        }
+    }
+
+    @Test
     fun validatesOutfitRolesAndIcons() {
         fun check(error: HairPackError, vararg models: String, chibi: String? = null) {
             val json = packJson(*models, version = 2, type = "outfit", chibi = chibi)
@@ -262,7 +320,7 @@ class HairPackReaderTest {
         check(HairPackError.OUTFIT_ROLES, modelJson("a", "body"), modelJson("h1", "hair"), modelJson("h2", "hair"))
         check(HairPackError.OUTFIT_ROLES, modelJson("a", "body"), modelJson("m", "main"))
         check(HairPackError.OUTFIT_ROLES, modelJson("a", "body"), modelJson("x", "accessory"))
-        check(HairPackError.CHIBI_NOT_ALLOWED, modelJson("a", "body"), chibi = chibiJson())
+        check(HairPackError.CHIBI_TARGET_NOT_ALLOWED, modelJson("a", "body"), chibi = chibiJson())
         check(HairPackError.ICON_NOT_BODY, modelJson("a", "body"), modelJson("h", "hair", icon = true))
         // The body may have an icon, and it must be a valid icon.
         check(HairPackError.FILE_MISSING, modelJson("a", "body", icon = true))

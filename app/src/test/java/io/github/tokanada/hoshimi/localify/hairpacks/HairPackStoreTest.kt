@@ -174,6 +174,46 @@ class HairPackStoreTest {
     }
 
     @Test
+    fun readsAnIndexWithAChibiAndAnOutfitSavedByThePreviousVersion() {
+        fun file(name: String) = """{"name":"$name","sha256":"${sha256(name.toByteArray())}","size":10}"""
+        root.mkdirs()
+        File(root, "index.json").writeText(
+            """{"formatVersion":1,"packs":[{"id":"h","name":"H","author":null,"character":"tst","dir":"h-1",""" +
+            """"models":[{"id":"main","name":"Main","role":"main","file":${file("main")},"icon":null}],"enabled":true,""" +
+            """"target":"tst-hair-00","slots":{"tst-hair-00":"main"},"type":"hair","chibi":{"target":"tst-hair-00",""" +
+            """"texture":${file("t")},"atlas":${file("a")},"skeleton":${file("s")}}},""" +
+            """{"id":"o","name":"O","author":null,"character":"tst","dir":"o-1",""" +
+            """"models":[{"id":"body","name":"Body","role":"body","file":${file("body")},"icon":null}],"enabled":true,""" +
+            """"target":"tst-cos-01","slots":{},"type":"outfit","chibi":null}]}"""
+        )
+        assertFalse(store.reconcile(catalog))
+        val (hair, outfit) = store.packs()
+        assertTrue(hair.enabled && hair.isChibiActive())
+        assertTrue(outfit.enabled && !outfit.hasChibi)
+        assertEquals(5, HairPackFileList.build(store.packs(), catalog) { _, _ -> "x" }.files.size)
+
+        // A new version with a chibi replaces the outfit pack and keeps its outfit.
+        val replaced = install(outfitPack("o", chibi = true))
+        assertTrue(replaced.enabled && replaced.hasChibi)
+        assertEquals("tst-cos-01", replaced.target)
+        assertEquals(replaced, HairPackStore(root).packs().last())
+    }
+
+    @Test
+    fun duplicateOutfitChibiContentIsReportedWithThePackName() {
+        install(outfitPack("a", chibi = true))
+        val other = zip(
+            "pack.json" to packJson(modelJson("body", "body"), id = "b", version = 2, type = "outfit",
+                chibi = chibiJson(target = null)).toByteArray(),
+            "models/body.unity3d" to model("b body"),
+            "chibi/tex.unity3d" to model("b tex"),
+            "chibi/atlas.unity3d" to model("a chibi atlas"),
+            "chibi/skel.unity3d" to model("b skel")
+        )
+        assertError(HairPackError.MODEL_IN_OTHER_PACK, "Pack b", "Pack a") { stage(other) }
+    }
+
+    @Test
     fun installsAndAssignsAChibiPack() {
         val installed = install(chibiPack("a", content = "one"))
         assertTrue(installed.hasChibi)

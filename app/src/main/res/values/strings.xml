@@ -176,6 +176,7 @@
     <string name="hair_pack_hair_not_used">The pack\'s hair is not used, because other outfits share this hairstyle.</string>
     <string name="hair_pack_body_shared">Other outfits that use the same model change too.</string>
     <string name="hair_pack_chibi_not_active">The chibi stays original, because this pack\'s chibi was made for the hairstyle “%1$s”.</string>
+    <string name="hair_pack_chibi_shared">Other outfits that use the same chibi change too.</string>
     <string name="hair_pack_chibi_accessories">The chibi\'s accessories do not follow this choice.</string>
     <string name="hair_pack_switched_off">\"%1$s\" is already replaced by the pack \"%2$s\". The choice was saved, but this pack was switched off.</string>
     <string name="hair_pack_list_reset">The list of installed packs could not be read and was reset. Please import your packs again.</string>
@@ -205,7 +206,7 @@
     <string name="hair_pack_error_no_target">Choose what this pack replaces first (Change).</string>
     <string name="hair_pack_error_bad_assignment">This choice is not possible for this pack.</string>
     <string name="hair_pack_error_pack_not_found">This pack is no longer installed.</string>
-    <string name="hair_pack_error_chibi_not_allowed">Only hair packs can have a chibi.</string>
+    <string name="hair_pack_error_chibi_target_not_allowed">The chibi of an outfit pack must not have a target. It always follows the chosen outfit.</string>
     <string name="hair_pack_error_bad_chibi_target">The chibi target is not a hairstyle of this character: %1$s</string>
     <string name="hair_pack_error_outfit_roles">An outfit pack must have one body model and at most one hair model, and no other models.</string>
     <string name="hair_pack_error_icon_not_body">Only the body model of an outfit pack can have an icon: %1$s</string>

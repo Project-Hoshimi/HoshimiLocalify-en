@@ -211,6 +211,50 @@ class HairPackFileListTest {
     }
 
     @Test
+    fun outfitChibiFollowsTheChosenOutfit() {
+        fun chibiPaths(target: String) =
+            HairPackFileList.outputs(installedOutfit("a", target = target, withChibi = true), catalog)
+                .filter { it.path.startsWith("spi_") }
+        // The default hair of cos-00 is shared: the hair is left out, the chibi is not.
+        assertEquals(listOf("spi_sd_chr_cos_tst-cost-00.unity3d", "spi_sd_chr_cos_tst-cost-00.atlas.unity3d",
+            "spi_sd_chr_cos_tst-cost-00.skl.unity3d"), chibiPaths("tst-cos-00").map { it.path })
+        // The chibi of cos-01 has another asset than its body.
+        val own = chibiPaths("tst-cos-01")
+        assertEquals(listOf("spi_sd_chr_cos_tst-sd-01.unity3d", "spi_sd_chr_cos_tst-sd-01.atlas.unity3d",
+            "spi_sd_chr_cos_tst-sd-01.skl.unity3d"), own.map { it.path })
+        assertEquals(listOf("chibi_texture.unity3d", "chibi_atlas.unity3d", "chibi_skeleton.unity3d"),
+            own.map { it.file.name })
+        assertEquals(setOf("tst-sd-01"), own.map { it.asset }.toSet())
+
+        val pack = installedOutfit("a", target = "tst-cos-01", enabled = true, withChibi = true)
+        val list = HairPackFileList.build(listOf(pack), catalog) { _, _ -> "content://$authority/x" }
+        assertEquals(6, list.files.size)
+        assertEquals(list, HairPackFileList.parse(list.toJson(), authority))
+    }
+
+    @Test
+    fun outfitChibiFilesAreAcceptedOnlyTogether() {
+        fun trio(name: String) = listOf("$name.unity3d", "$name.atlas.unity3d", "$name.skl.unity3d")
+            .map { valid.copy(path = it) }
+        val outfit = trio("spi_sd_chr_cos_tst-cost-00")
+        val hair = trio("spi_sd_chr_hair_tst-cost-00")
+        parse(*outfit.toTypedArray())
+        parse(*(outfit + hair).toTypedArray())
+        // Hair and outfit files of the same asset do not complete each other.
+        for (files in listOf(outfit.take(1), outfit.take(2), outfit.drop(1), hair.take(1) + outfit.drop(1),
+            outfit + hair.take(2))) {
+            assertThrows(IllegalArgumentException::class.java) { parse(*files.toTypedArray()) }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            parse(outfit[0].copy(size = HairPackReader.MAX_CHIBI_BYTES + 1), outfit[1], outfit[2])
+        }
+        for (name in listOf("spi_sd_chr_cos_", "spi_sd_chr_cos_a_b", "spi_sd_chr_cos_A", "spi_sd_chr_cos_a-",
+            "spi_sd_chr_cos_../a", "x/spi_sd_chr_cos_a", "spi_sd_chr_mot_a", "spi_sd_chr_cos_a.b")) {
+            assertThrows(name, IllegalArgumentException::class.java) { parse(*trio(name).toTypedArray()) }
+        }
+    }
+
+    @Test
     fun disabledAndInvalidPacksAreNotListed() {
         val invalid = installed("bad", mapOf("tst-hair-11" to "main"), enabled = true)
         val off = installed("off", mapOf("tst-hair-00" to "main"), enabled = false)

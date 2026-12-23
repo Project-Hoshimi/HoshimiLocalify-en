@@ -29,7 +29,11 @@ data class CatalogHair(
     val parent: String? = null
 )
 
-/** A costume whose body and default hair may be replaced by an outfit pack. */
+/**
+ * A costume whose body, default hair and chibi may be replaced by an outfit pack.
+ *
+ * @property chibi asset of the costume's chibi; only listed when it differs from [body].
+ */
 @Serializable
 data class CatalogOutfit(
     val id: String,
@@ -39,9 +43,12 @@ data class CatalogOutfit(
     val body: String,
     val hair: String,
     val icon: String,
+    val chibi: String? = null,
     val bodyShared: Boolean = false,
     val hairShared: Boolean = false
-)
+) {
+    val chibiAsset: String get() = chibi ?: body
+}
 
 @Serializable
 private data class HairCatalogFile(
@@ -63,6 +70,7 @@ class HairCatalog(
     private val accessoriesByParent = hairs.filter { it.kind == HairKind.ACCESSORY }.groupBy { it.parent }
     private val outfitsById = outfits.associateBy { it.id }
     private val outfitsByCharacter = outfits.groupBy { it.character }
+    private val outfitChibiCounts = outfits.groupingBy { it.chibiAsset }.eachCount()
 
     private data class NameKey(val character: String, val accessory: Boolean, val group: String, val name: String)
     private val nameCounts = hairs.groupingBy { it.nameKey() }.eachCount()
@@ -97,6 +105,9 @@ class HairCatalog(
 
     fun outfit(character: String, id: String?): CatalogOutfit? =
         outfitsById[id]?.takeIf { it.character == character }
+
+    /** Whether other costumes, of any character, use the same chibi as [outfit]. */
+    fun isChibiShared(outfit: CatalogOutfit): Boolean = (outfitChibiCounts[outfit.chibiAsset] ?: 0) > 1
 
     /** Display name; the asset ID is added when another hair of the same character shares the name. */
     fun label(asset: String): String {
