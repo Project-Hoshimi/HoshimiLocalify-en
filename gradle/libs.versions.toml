@@ -20,6 +20,7 @@ xdl = "2.1.1"
 shadowhook = "1.0.10"
 serialization="1.7.1"
 zip4j = "2.9.1"
+junit = "4.13.2"
 
 [libraries]
 accompanist-pager = { module = "com.google.accompanist:accompanist-pager", version.ref = "accompanistPager" }
@@ -57,6 +58,7 @@ material = { module = "com.google.android.material:material", version.ref = "mat
 shadowhook = { module = "com.bytedance.android:shadowhook", version.ref = "shadowhook" }
 xdl = { module = "io.github.hexhacking:xdl", version.ref = "xdl" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serialization" }
+junit = { module = "junit:junit", version.ref = "junit" }
 zip4j = { module = "net.lingala.zip4j:zip4j", version.ref = "zip4j" }
 
 [plugins]
