@@ -87,6 +87,10 @@ APKs with the embedded module need no action.
   the game is not hooked twice.
 - Each live-client version bump needs a re-verify pass.
 
+## Documentation
+
+- [Custom hair and outfit packs](docs/custom-packs.md)
+
 ## Upstream & credits
 
 This repository is a **modified derivative** of **Hoshimi Localify** (GPL-3.0). Original
