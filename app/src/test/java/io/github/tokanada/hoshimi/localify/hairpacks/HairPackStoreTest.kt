@@ -38,7 +38,8 @@ class HairPackStoreTest {
     }
 
     private fun stage(zip: ByteArray) = store.stage(zip.inputStream(), reader())
-    private fun install(zip: ByteArray) = store.install(stage(zip), catalog)
+    private fun installResult(zip: ByteArray) = store.install(stage(zip), catalog)
+    private fun install(zip: ByteArray): InstalledHairPack = installResult(zip).pack
     private fun folders() = root.listFiles { f -> f.isDirectory }!!.map { it.name }
 
     @Test
@@ -203,21 +204,24 @@ class HairPackStoreTest {
 
     @Test
     fun duplicateChibiContentIsRejectedAcrossPacks() {
-        fun pack(id: String, main: String, chibi: String) = zip(
+        fun pack(id: String, main: String, chibi: String, part: String = "tex") = zip(
             "pack.json" to packJson(modelJson("main", "main"), id = id, name = "Pack $id",
                 version = 2, type = "hair", chibi = chibiJson()).toByteArray(),
             "models/main.unity3d" to model(main),
-            "chibi/tex.unity3d" to model(chibi),
-            "chibi/atlas.unity3d" to model("$id atlas"),
-            "chibi/skel.unity3d" to model("$id skel")
+            "chibi/tex.unity3d" to model(if (part == "tex") chibi else "$id tex"),
+            "chibi/atlas.unity3d" to model(if (part == "atlas") chibi else "$id atlas"),
+            "chibi/skel.unity3d" to model(if (part == "skel") chibi else "$id skel")
         )
         install(pack("a", "a main", "shared"))
         assertError(HairPackError.MODEL_IN_OTHER_PACK, "tst-hair-00", "Pack a") {
             stage(pack("b", "b main", "shared"))
         }
-        // The same chibi content in one of the other chibi files is rejected too.
+        // The same chibi content in a different chibi file is rejected too.
         assertError(HairPackError.MODEL_IN_OTHER_PACK, "tst-hair-00", "Pack a") {
-            stage(pack("c", "c main", "shared"))
+            stage(pack("c", "c main", "shared", part = "atlas"))
+        }
+        assertError(HairPackError.MODEL_IN_OTHER_PACK, "tst-hair-00", "Pack a") {
+            stage(pack("d", "d main", "shared", part = "skel"))
         }
     }
 
@@ -297,5 +301,119 @@ class HairPackStoreTest {
         assertTrue(store.resetIfUnreadable())
         assertTrue(store.packs().isEmpty())
         install(simplePack())
+    }
+
+    @Test
+    fun reconcileClearsAssignmentsThatAreNoLongerValid() {
+        val withTarget = HairCatalog.parse(
+            """{"formatVersion":1,"characters":[{"code":"tst"}],
+               "hairs":[{"asset":"tst-hair-00","character":"tst","kind":"style"}]}"""
+        )
+        val withoutTarget = HairCatalog.parse(
+            """{"formatVersion":1,"characters":[{"code":"tst"}],"hairs":[]}"""
+        )
+        install(simplePack("a"))
+        store.assign("a", "tst-hair-00", mapOf("tst-hair-00" to "main"), withTarget)
+        store.setEnabled("a", true, withTarget)
+
+        assertTrue(store.reconcile(withoutTarget))
+        val checked = store.packs().single()
+        assertEquals("a", checked.id)
+        assertFalse(checked.enabled)
+        assertNull(checked.target)
+        assertTrue(checked.slots.isEmpty())
+        assertTrue(File(root, checked.dir).isDirectory)
+        assertEquals(listOf(checked), HairPackStore(root).packs())
+        assertFalse(store.reconcile(withoutTarget))
+    }
+
+    @Test
+    fun reconcileSwitchesOffLaterConflictingPacksAndKeepsTheirAssignment() {
+        val oldCatalog = HairCatalog.parse(
+            """{"formatVersion":1,"characters":[{"code":"tst"}],
+               "hairs":[{"asset":"tst-hair-00","character":"tst","kind":"style"},
+                        {"asset":"tst-hair-10","character":"tst","kind":"style"}],
+               "outfits":[
+                {"id":"tst-cos-00","character":"tst","body":"tst-cost-00","hair":"tst-hair-00","icon":"tst-cos-00"},
+                {"id":"tst-cos-01","character":"tst","body":"tst-cost-01","hair":"tst-hair-10","icon":"tst-cos-01"}
+               ]}"""
+        )
+        val newCatalog = HairCatalog.parse(
+            """{"formatVersion":1,"characters":[{"code":"tst"}],
+               "hairs":[{"asset":"tst-hair-00","character":"tst","kind":"style"},
+                        {"asset":"tst-hair-10","character":"tst","kind":"style"}],
+               "outfits":[
+                {"id":"tst-cos-00","character":"tst","body":"tst-cost-00","hair":"tst-hair-00","icon":"tst-cos-00"},
+                {"id":"tst-cos-01","character":"tst","body":"tst-cost-00","hair":"tst-hair-10","icon":"tst-cos-01"}
+               ]}"""
+        )
+        install(outfitPack("a", content = "a"))
+        install(outfitPack("b", content = "b"))
+        store.assign("a", "tst-cos-00", emptyMap(), oldCatalog)
+        store.assign("b", "tst-cos-01", emptyMap(), oldCatalog)
+        store.setEnabled("a", true, oldCatalog)
+        store.setEnabled("b", true, oldCatalog)
+
+        assertTrue(store.reconcile(newCatalog))
+        val packs = store.packs()
+        assertTrue(packs.first { it.id == "a" }.enabled)
+        val b = packs.first { it.id == "b" }
+        assertFalse(b.enabled)
+        assertEquals("tst-cos-01", b.target)
+        assertTrue(b.slots.isEmpty())
+        assertEquals(packs, HairPackStore(root).packs())
+        assertFalse(store.reconcile(newCatalog))
+    }
+
+    @Test
+    fun replacingWithAnInvalidAssignmentSwitchesThePackOff() {
+        install(simplePack("a"))
+        store.assign("a", "tst-hair-00", mapOf("tst-hair-00" to "main"), catalog)
+        store.setEnabled("a", true, catalog)
+        val changed = HairCatalog.parse("""{"formatVersion":1,"characters":[{"code":"tst"}],"hairs":[]}""")
+
+        val result = store.install(stage(simplePack("a", content = "v2", name = "New")), changed)
+        assertFalse(result.pack.enabled)
+        assertNull(result.pack.target)
+        assertTrue(result.pack.slots.isEmpty())
+        assertNull(result.conflict)
+        assertEquals(listOf(result.pack), store.packs())
+    }
+
+    @Test
+    fun replacingWithAConflictingAssignmentSwitchesThePackOffAndReportsIt() {
+        val oldCatalog = HairCatalog.parse(
+            """{"formatVersion":1,"characters":[{"code":"tst"}],
+               "hairs":[{"asset":"tst-hair-00","character":"tst","kind":"style"},
+                        {"asset":"tst-hair-10","character":"tst","kind":"style"}],
+               "outfits":[
+                {"id":"tst-cos-00","character":"tst","body":"tst-cost-00","hair":"tst-hair-00","icon":"tst-cos-00"},
+                {"id":"tst-cos-01","character":"tst","body":"tst-cost-01","hair":"tst-hair-10","icon":"tst-cos-01"}
+               ]}"""
+        )
+        val newCatalog = HairCatalog.parse(
+            """{"formatVersion":1,"characters":[{"code":"tst"}],
+               "hairs":[{"asset":"tst-hair-00","character":"tst","kind":"style"},
+                        {"asset":"tst-hair-10","character":"tst","kind":"style"}],
+               "outfits":[
+                {"id":"tst-cos-00","character":"tst","body":"tst-cost-00","hair":"tst-hair-00","icon":"tst-cos-00"},
+                {"id":"tst-cos-01","character":"tst","body":"tst-cost-00","hair":"tst-hair-10","icon":"tst-cos-01"}
+               ]}"""
+        )
+        install(outfitPack("a", content = "a"))
+        install(outfitPack("b", content = "b"))
+        store.assign("a", "tst-cos-00", emptyMap(), oldCatalog)
+        store.assign("b", "tst-cos-01", emptyMap(), oldCatalog)
+        store.setEnabled("a", true, oldCatalog)
+        store.setEnabled("b", true, oldCatalog)
+
+        val result = store.install(stage(outfitPack("b", content = "v2", name = "New B")), newCatalog)
+        assertEquals("a", result.conflict?.pack?.id)
+        assertEquals("tst-cost-00", result.conflict?.asset)
+        assertFalse(result.pack.enabled)
+        assertEquals("tst-cos-01", result.pack.target)
+        assertTrue(result.pack.slots.isEmpty())
+        assertEquals(result.pack, store.packs().first { it.id == "b" })
+        assertTrue(store.packs().first { it.id == "a" }.enabled)
     }
 }

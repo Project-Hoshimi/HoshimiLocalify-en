@@ -126,6 +126,16 @@ class HairPackReaderTest {
     }
 
     @Test
+    fun rejectsAManifestThatIsNotUtf8() {
+        val text = packJson(modelJson("main", "main")).replace("Pack pack", "Pack X")
+        val broken = text.toByteArray()
+        broken[broken.indexOf('X'.code.toByte())] = 0xFF.toByte()
+        assertError(HairPackError.MANIFEST_INVALID) {
+            read(zip("pack.json" to broken, "models/main.unity3d" to model("main")))
+        }
+    }
+
+    @Test
     fun versionOnePacksMayNotUseTheNewFields() {
         val main = modelJson("main", "main")
         assertError(HairPackError.MANIFEST_INVALID) { read(packWith(packJson(main, type = "hair"))) }
@@ -167,10 +177,15 @@ class HairPackReaderTest {
         fun json(chibi: String = chibiJson()) =
             packJson(main, version = 2, type = "hair", chibi = chibi)
 
-        for (target in listOf("abc-hair-00", "tst", "tst_", "tst-", "TST-hair-00", "tst-hair-")) {
+        for (target in listOf("abc-hair-00", "tst", "tst_", "tst-", "TST-hair-00", "tst-hair-",
+                "tst-hair-99", "tst-hair-11")) {
             assertError(HairPackError.BAD_CHIBI_TARGET, target) {
                 read(packWith(json(chibiJson(target = target))))
             }
+        }
+        // Styles and costumes of the character are valid chibi targets.
+        for (target in listOf("tst-hair-00", "tst-hair-21", "tst-cost-00")) {
+            assertEquals(target, read(chibiPack(target = target)).pack.chibi!!.target)
         }
         // The three paths must be different.
         assertError(HairPackError.DUPLICATE_FILE, "same") {

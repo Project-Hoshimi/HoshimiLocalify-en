@@ -55,7 +55,11 @@ class HairPackViewModel(application: Application) : AndroidViewModel(application
             val catalog = getApplication<Application>().assets.open(HairCatalog.ASSET_FILE)
                 .use { HairCatalog.parse(it.reader().readText()) }
             state.update { it.copy(catalog = catalog) }
-            if (store.resetIfUnreadable()) HairPackDialog.ListReset else null
+            if (store.resetIfUnreadable()) HairPackDialog.ListReset
+            else {
+                store.reconcile(catalog)
+                null
+            }
         }
     }
 
@@ -80,14 +84,12 @@ class HairPackViewModel(application: Application) : AndroidViewModel(application
             HairPackDialog.ConfirmReplace(staged, installed.name)
         }
         else {
-            store.install(staged, requireCatalog(catalog))
-            null
+            store.install(staged, requireCatalog(catalog)).conflict?.let { HairPackDialog.SwitchedOff(it) }
         }
     }
 
     fun confirmReplace(staged: StagedHairPack) = launchOperation { catalog ->
-        store.install(staged, requireCatalog(catalog))
-        null
+        store.install(staged, requireCatalog(catalog)).conflict?.let { HairPackDialog.SwitchedOff(it) }
     }
 
     fun cancelReplace(staged: StagedHairPack) = launchOperation {

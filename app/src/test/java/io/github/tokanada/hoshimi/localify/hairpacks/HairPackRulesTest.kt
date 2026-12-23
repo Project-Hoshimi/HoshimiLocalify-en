@@ -63,6 +63,11 @@ class HairPackRulesTest {
 
         val on = off.copy(enabled = true)
         assertEquals(HairPackRules.Conflict(fancy, on), HairPackRules.findConflict(pack, listOf(pack, other, on), catalog))
+
+        // Neither an invalid pack nor an invalid candidate occupies game files.
+        val invalid = installed("d", mapOf(fancy to "main"), enabled = true).copy(character = "abc")
+        assertNull(HairPackRules.findConflict(pack, listOf(pack, invalid), catalog))
+        assertNull(HairPackRules.findConflict(pack.copy(enabled = true, target = "tst-hair-11"), listOf(other, on), catalog))
     }
 
     @Test

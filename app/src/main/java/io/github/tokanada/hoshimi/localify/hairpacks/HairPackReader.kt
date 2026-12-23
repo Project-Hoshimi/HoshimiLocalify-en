@@ -9,6 +9,8 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
 import java.security.MessageDigest
 import java.util.zip.ZipException
 import java.util.zip.ZipInputStream
@@ -50,7 +52,7 @@ class HairPackReader(
 
         val manifestFile = files.remove(MANIFEST_NAME)
             ?: throw HairPackException(HairPackError.MANIFEST_MISSING)
-        val manifest = parseManifest(manifestFile.file.readText())
+        val manifest = parseManifest(readManifest(manifestFile.file))
         manifestFile.file.delete()
         validateManifest(manifest)
 
@@ -169,6 +171,16 @@ class HairPackReader(
         return files
     }
 
+    private fun readManifest(file: File): String = try {
+        val decoder = Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+        decoder.decode(ByteBuffer.wrap(file.readBytes())).toString()
+    }
+    catch (_: CharacterCodingException) {
+        throw HairPackException(HairPackError.MANIFEST_INVALID)
+    }
+
     private fun parseManifest(text: String): HairPackManifest {
         try {
             val content = text.removePrefix("\uFEFF")
@@ -236,7 +248,8 @@ class HairPackReader(
     }
 
     private fun validateChibi(character: String, chibi: HairPackManifestChibi) {
-        if (!chibi.target.startsWith("$character-") || !ASSET_REGEX.matches(chibi.target)) {
+        if (!chibi.target.startsWith("$character-") || !ASSET_REGEX.matches(chibi.target) ||
+            catalog.target(character, chibi.target) == null) {
             throw HairPackException(HairPackError.BAD_CHIBI_TARGET, chibi.target)
         }
         val paths = listOf(chibi.texture, chibi.atlas, chibi.skeleton)

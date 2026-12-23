@@ -7,6 +7,12 @@ import java.io.InputStream
 import java.util.UUID
 
 
+/** The installed pack, plus the enabled pack it had to be switched off against, if any. */
+data class HairPackInstallResult(
+    val pack: InstalledHairPack,
+    val conflict: HairPackRules.Conflict? = null
+)
+
 /**
  * Installed packs of the module app: one folder per pack plus index.json. Every import gets a new
  * folder and the index is replaced atomically, so an interrupted import or replacement leaves the
@@ -16,6 +22,36 @@ class HairPackStore(private val root: File) {
     private val indexFile = File(root, "index.json")
 
     fun packs(): List<InstalledHairPack> = synchronized(LOCK) { readIndex().packs }
+
+    /**
+     * Checks saved assignments against [catalog]: an invalid assignment is cleared and its pack
+     * switched off. Of enabled packs claiming the same file, the later one is switched off and keeps
+     * its assignment. Saves when anything changed.
+     */
+    fun reconcile(catalog: HairCatalog): Boolean = synchronized(LOCK) {
+        val packs = readIndex().packs
+        val claimed = HashSet<String>()
+        var changed = false
+        val updated = packs.map { pack ->
+            var result = pack
+            if (!HairPackRules.isValid(pack, pack.target, pack.slots, catalog)) {
+                result = pack.copy(enabled = false, target = null, slots = emptyMap())
+            }
+            else if (pack.enabled) {
+                val outputs = HairPackFileList.outputs(pack, catalog)
+                if (outputs.any { it.path in claimed }) {
+                    result = pack.copy(enabled = false)
+                }
+                else {
+                    outputs.forEach { claimed += it.path }
+                }
+            }
+            if (result != pack) changed = true
+            result
+        }
+        if (changed) writePacks(updated)
+        changed
+    }
 
     /** Moves an unreadable index aside so that the feature can be used again, starting empty. */
     fun resetIfUnreadable(): Boolean = synchronized(LOCK) {
@@ -52,8 +88,12 @@ class HairPackStore(private val root: File) {
         staged.folder.deleteRecursively()
     }
 
-    /** Installs a staged pack, replacing an installed pack with the same ID. New packs are off. */
-    fun install(staged: StagedHairPack, catalog: HairCatalog): InstalledHairPack = synchronized(LOCK) {
+    /**
+     * Installs a staged pack, replacing an installed pack with the same ID. New packs are off. A
+     * replacement whose saved assignment is invalid gets it cleared and is switched off; a
+     * conflicting one keeps it but is switched off and the conflict returned.
+     */
+    fun install(staged: StagedHairPack, catalog: HairCatalog): HairPackInstallResult = synchronized(LOCK) {
         try {
             val packs = readIndex().packs
             checkModelsNotInstalled(staged.pack, packs)
@@ -63,7 +103,17 @@ class HairPackStore(private val root: File) {
 
             val old = packs.firstOrNull { it.id == staged.pack.id }
             var pack = staged.pack.copy(dir = folder.name)
-            if (old != null) pack = HairPackRules.carryOver(old, pack, catalog)
+            var conflict: HairPackRules.Conflict? = null
+            if (old != null) {
+                if (!HairPackRules.isValid(old, old.target, old.slots, catalog)) {
+                    pack = pack.copy(enabled = false, target = null, slots = emptyMap())
+                }
+                else {
+                    pack = HairPackRules.carryOver(old, pack, catalog)
+                    conflict = if (pack.enabled) HairPackRules.findConflict(pack, packs, catalog) else null
+                    if (conflict != null) pack = pack.copy(enabled = false)
+                }
+            }
             try {
                 writePacks(if (old == null) packs + pack else packs.map { if (it.id == pack.id) pack else it })
             }
@@ -72,7 +122,7 @@ class HairPackStore(private val root: File) {
                 throw t
             }
             old?.let { File(root, it.dir).deleteRecursively() }
-            pack
+            HairPackInstallResult(pack, conflict)
         }
         catch (t: Throwable) {
             discard(staged)

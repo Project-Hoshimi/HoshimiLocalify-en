@@ -107,8 +107,9 @@ data class HairPackFileList(
             return list
         }
 
-        /** The game files one pack installs, in list order. */
+        /** The game files one pack installs, in list order. Invalid assignments install nothing. */
         fun outputs(pack: InstalledHairPack, catalog: HairCatalog): List<HairPackOutput> {
+            if (!HairPackRules.isValid(pack, pack.target, pack.slots, catalog)) return emptyList()
             if (pack.type == HairPackType.OUTFIT) {
                 val outfit = catalog.outfit(pack.character, pack.target) ?: return emptyList()
                 val body = pack.models.firstOrNull { it.role == HairModelRole.BODY } ?: return emptyList()

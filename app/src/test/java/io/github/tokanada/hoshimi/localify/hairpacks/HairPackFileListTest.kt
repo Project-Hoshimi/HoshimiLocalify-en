@@ -192,6 +192,13 @@ class HairPackFileListTest {
     }
 
     @Test
+    fun disabledAndInvalidPacksAreNotListed() {
+        val invalid = installed("bad", mapOf("tst-hair-11" to "main"), enabled = true)
+        val off = installed("off", mapOf("tst-hair-00" to "main"), enabled = false)
+        assertTrue(HairPackFileList.build(listOf(invalid, off), catalog) { _, _ -> "x" }.files.isEmpty())
+    }
+
+    @Test
     fun rejectsMoreThan200Files() {
         // Generate 201 unique paths that all match the asset regex: [a-z0-9]+(?:-[a-z0-9]+)*
         // Use letter-based suffixes so digits don't appear in the asset name.

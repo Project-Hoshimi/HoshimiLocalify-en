@@ -133,11 +133,8 @@ class HairPackMirrorTest {
 
         // One damaged file means the whole trio is copied again.
         File(folder, chibiPaths[1]).writeText("damaged")
-        val next = chibi("new")
-        assertEquals(HairPackMirror.Result(3, 1, 3, 0), apply(entry(pathA, "a"), *next.toTypedArray()))
-        assertEquals(mapOf(pathA to "a") + chibiPaths.zip(next).associate { (path, e) ->
-            path to e.uri.substringAfter("=")
-        }, contents())
+        assertEquals(HairPackMirror.Result(3, 1, 3, 0), apply(entry(pathA, "a"), *trio.toTypedArray()))
+        assertEquals(expected, contents())
     }
 
     @Test
