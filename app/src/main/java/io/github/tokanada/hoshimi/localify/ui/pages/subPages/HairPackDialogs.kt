@@ -93,20 +93,25 @@ private fun TextDialog(screenH: Dp, title: String, text: String, onConfirm: () -
     }
 }
 
-/** First step: pick the hair to replace. Second step: pick the models. */
+/** First step: pick the hair or outfit to replace. Second step: pick the models. */
 @Composable
 private fun AssignDialog(screenH: Dp,
                          pack: InstalledHairPack,
                          catalog: HairCatalog,
                          onConfirm: (String, Map<String, String>) -> Unit,
                          onCancel: () -> Unit) {
-    var target by remember { mutableStateOf(catalog.target(pack.character, pack.target)?.asset) }
-    var slots by remember { mutableStateOf(pack.slots) }
+    var target by remember {
+        mutableStateOf(
+            if (pack.isOutfit) catalog.outfit(pack.character, pack.target)?.id
+            else catalog.target(pack.character, pack.target)?.asset
+        )
+    }
+    var slots by remember { mutableStateOf(if (pack.isOutfit) emptyMap() else pack.slots) }
 
     IPGroupConfirm(
         title = stringResource(R.string.hair_pack_change_title, pack.name),
         onCancel = onCancel,
-        onConfirm = { target?.let { onConfirm(it, slots) } ?: onCancel() },
+        onConfirm = { target?.let { onConfirm(it, if (pack.isOutfit) emptyMap() else slots) } ?: onCancel() },
         contentHeightForAnimation = screenH.value * 1.8f
     ) {
         LazyColumn(modifier = Modifier
@@ -115,19 +120,31 @@ private fun AssignDialog(screenH: Dp,
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
             val selected = target
             if (selected == null) {
-                item { Text(stringResource(R.string.hair_pack_pick_target), fontSize = 14.sp) }
-                items(catalog.targets(pack.character), key = { it.asset }) { hair ->
-                    IPRadio(modifier = Modifier.fillMaxWidth(), text = catalog.label(hair.asset),
-                        selected = hair.asset == pack.target) {
-                        slots = if (hair.asset == pack.target) pack.slots
-                            else HairPackRules.defaultSlots(pack, hair.asset, catalog)
-                        target = hair.asset
+                if (pack.isOutfit) {
+                    item { Text(stringResource(R.string.hair_pack_pick_outfit), fontSize = 14.sp) }
+                    items(catalog.outfits(pack.character), key = { it.id }) { outfit ->
+                        IPRadio(modifier = Modifier.fillMaxWidth(), text = catalog.label(outfit.id),
+                            selected = outfit.id == pack.target) {
+                            slots = if (outfit.id == pack.target) pack.slots else emptyMap()
+                            target = outfit.id
+                        }
+                    }
+                }
+                else {
+                    item { Text(stringResource(R.string.hair_pack_pick_target), fontSize = 14.sp) }
+                    items(catalog.targets(pack.character), key = { it.asset }) { hair ->
+                        IPRadio(modifier = Modifier.fillMaxWidth(), text = catalog.label(hair.asset),
+                            selected = hair.asset == pack.target) {
+                            slots = if (hair.asset == pack.target) pack.slots
+                                else HairPackRules.defaultSlots(pack, hair.asset, catalog)
+                            target = hair.asset
+                        }
                     }
                 }
                 return@LazyColumn
             }
 
-            val accessories = catalog.accessories(selected)
+            val accessories = if (pack.isOutfit) emptyList() else catalog.accessories(selected)
             item(key = "target") {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(stringResource(R.string.hair_pack_target, catalog.label(selected)), fontSize = 16.sp)
@@ -138,7 +155,15 @@ private fun AssignDialog(screenH: Dp,
                         onClick = { target = null })
                 }
             }
-            if (accessories.isEmpty()) {
+            if (pack.isOutfit) {
+                item(key = selected) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("${catalog.label(selected)} → ${pack.mainModel.name}", fontSize = 14.sp)
+                        OutfitInfo(pack, catalog, selected)
+                    }
+                }
+            }
+            else if (accessories.isEmpty()) {
                 item(key = selected) {
                     ModelChoice(stringResource(R.string.hair_pack_pick_model), pack.models, slots[selected]) {
                         slots = HairPackRules.withSlot(slots, selected, it)
@@ -154,6 +179,11 @@ private fun AssignDialog(screenH: Dp,
                         pack.accessoryModels, slots[accessory.asset], withOriginal = true) {
                         slots = HairPackRules.withSlot(slots, accessory.asset, it)
                     }
+                }
+            }
+            if (pack.hasChibi) {
+                item(key = "chibi") {
+                    ChibiInfo(pack, catalog, selected, slots)
                 }
             }
         }
@@ -215,9 +245,9 @@ private fun errorText(error: Throwable, catalog: HairCatalog?): String {
         HairPackError.NO_TARGET -> stringResource(R.string.hair_pack_error_no_target)
         HairPackError.BAD_ASSIGNMENT -> stringResource(R.string.hair_pack_error_bad_assignment)
         HairPackError.PACK_NOT_FOUND -> stringResource(R.string.hair_pack_error_pack_not_found)
-        HairPackError.CHIBI_NOT_ALLOWED,
-        HairPackError.BAD_CHIBI_TARGET,
-        HairPackError.OUTFIT_ROLES -> stringResource(R.string.hair_pack_error_manifest_invalid)
-        HairPackError.ICON_NOT_BODY -> stringResource(R.string.hair_pack_error_bad_icon, first)
+        HairPackError.CHIBI_NOT_ALLOWED -> stringResource(R.string.hair_pack_error_chibi_not_allowed)
+        HairPackError.BAD_CHIBI_TARGET -> stringResource(R.string.hair_pack_error_bad_chibi_target, first)
+        HairPackError.OUTFIT_ROLES -> stringResource(R.string.hair_pack_error_outfit_roles)
+        HairPackError.ICON_NOT_BODY -> stringResource(R.string.hair_pack_error_icon_not_body, first)
     }
 }
