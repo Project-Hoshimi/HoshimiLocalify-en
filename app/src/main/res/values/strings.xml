@@ -150,7 +150,7 @@
     <string name="old_module_later">Later</string>
     <string name="old_module_dont_show_again">Don\'t show again</string>
 
-    <string name="hair_packs">Hair packs</string>
+    <string name="hair_packs">Outfits</string>
     <string name="hair_packs_notice">Changes appear only on this phone, after a full restart of the game. Photos taken in the game are uploaded as pictures and would show the custom hair.</string>
     <string name="hair_pack_import">Import pack</string>
     <string name="hair_pack_importing">Importing</string>
