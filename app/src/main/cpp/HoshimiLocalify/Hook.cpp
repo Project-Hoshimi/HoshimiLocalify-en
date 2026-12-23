@@ -13,6 +13,7 @@
 #include "GraphicsQuality.hpp"
 #include <unordered_set>
 #include <unordered_map>
+#include <optional>
 #include <vector>
 #include <algorithm>
 #include <cstring>
@@ -704,6 +705,18 @@ namespace HoshimiLocal::HookMain {
         std::string realName;  // the name given to Unity instead; empty when not replaced
     };
     std::unordered_map<void*, LoadHistoryEntry> loadHistory{};
+    std::mutex loadHistoryMutex{};
+    // Assets whose body rename failed: the replacement cannot be used, so the original is loaded
+    // for them for the rest of the process.
+    std::unordered_set<std::string> failedBodyRenames{};
+
+    // The asset's own name without folders and extension: Unity reports container paths
+    // ("assets/mdl_chr_x_body.prefab"), but the game compares plain names.
+    std::string GetAssetStem(const std::string& path) {
+        auto stem = path.substr(path.find_last_of('/') + 1);
+        stem = stem.substr(0, stem.find_last_of('.'));
+        return stem;
+    }
 
     DEFINE_HOOK(void*, AssetBundle_LoadAssetAsync, (void* self, Il2cppString* name, void* type)) {
         if (!name) return AssetBundle_LoadAssetAsync_Orig(self, name, type);
@@ -714,6 +727,11 @@ namespace HoshimiLocal::HookMain {
         }
 
         auto realName = ModelReplaceNames::Find(nameStr);
+        // A body whose rename failed can no longer be used: load the original for it (point 11).
+        if (!realName.empty() && nameStr.ends_with("_body") && failedBodyRenames.count(nameStr)) {
+            Log::InfoFmt("[ModelReplace] asset %s: rename failed before, loading the original", nameStr.c_str());
+            realName.clear();
+        }
         Il2cppString* loadName = name;
         uint32_t loadNameHandle = 0;
         if (!realName.empty()) {
@@ -734,24 +752,51 @@ namespace HoshimiLocal::HookMain {
             Log::ErrorFmt("[ModelReplace] asset %s: LoadAssetAsync returned null for %s", nameStr.c_str(), realName.c_str());
         }
         // Overwrite: a finished request's address can be reused by a new one.
-        if (ret) loadHistory.insert_or_assign(ret, LoadHistoryEntry{nameStr, realName});
+        if (ret) {
+            std::lock_guard lock(loadHistoryMutex);
+            loadHistory.insert_or_assign(ret, LoadHistoryEntry{nameStr, realName});
+        }
         return ret;
     }
 
     DEFINE_HOOK(void*, AssetBundleRequest_GetResult, (void* self)) {
         auto result = AssetBundleRequest_GetResult_Orig(self);
+        std::unique_lock lock(loadHistoryMutex);
         if (const auto iter = loadHistory.find(self); iter != loadHistory.end()) {
             const auto [name, realName] = iter->second;
-            loadHistory.erase(iter);
-
-            if (!result && !realName.empty()) {
-                Log::ErrorFmt("[ModelReplace] asset %s: loading %s returned null", name.c_str(), realName.c_str());
+            bool handled = false;
+            if (result && !realName.empty() && name.ends_with("_body")) {
+                // The game reads the character code from the body's object name, and story photos are
+                // uploaded with that character. Give a body built for another outfit the requested name.
+                if (SetObjectName(result, name)) {
+                    handled = true;
+                } else {
+                    // The replacement cannot be renamed, so it can no longer be used: keep the
+                    // original for this body for the rest of the process.
+                    Log::ErrorFmt("[ModelReplace] asset %s: failed to rename %s", name.c_str(), realName.c_str());
+                    lock.unlock();
+                    failedBodyRenames.insert(name);
+                    handled = true;
+                }
+            } else if (result) {
+                handled = true;
+            } else {
+                // The result is null while the request has not completed yet: log at most once per
+                // request and keep the entry so a later completed result is still handled. A new
+                // request at the same address overwrites the entry (see AssetBundle_LoadAssetAsync),
+                // and the entry is removed as soon as the request completes or fails permanently.
+                static std::mutex nullLogMutex{};
+                static std::unordered_set<void*> nullLogged{};
+                std::string nullError;
+                {
+                    std::lock_guard lock(nullLogMutex);
+                    if (nullLogged.insert(self).second && !realName.empty()) {
+                        nullError = "[ModelReplace] asset " + name + ": loading " + realName + " returned null";
+                    }
+                }
+                if (!nullError.empty()) Log::ErrorFmt("%s", nullError.c_str());
             }
-            // The game reads the character code from the body's object name, and story photos are
-            // uploaded with that character. Give a body built for another outfit the requested name.
-            if (result && !realName.empty() && name.ends_with("_body") && !SetObjectName(result, name)) {
-                Log::ErrorFmt("[ModelReplace] asset %s: failed to rename %s", name.c_str(), realName.c_str());
-            }
+            if (handled) loadHistory.erase(iter);
 
             if (Config::debugImageResourceLog) {
                 // The result is null when the bundle has no asset with the requested name.
@@ -7030,9 +7075,12 @@ namespace HoshimiLocal::HookMain {
         if (!set_name || !IsUnityObjectAlive(obj)) return false;
         const auto nameStr = Il2cppString::New(name);
         if (!nameStr) return false;
+        // Root the new string until the managed call has read it.
+        const auto nameHandle = UnityResolve::Invoke<uint32_t>("il2cpp_gchandle_new", static_cast<void*>(nameStr), true);
         void* args[] = {nameStr};
         void* exception = nullptr;
         UnityResolve::Invoke<void*>("il2cpp_runtime_invoke", set_name->address, obj, args, &exception);
+        if (nameHandle) UnityResolve::Invoke<void>("il2cpp_gchandle_free", nameHandle);
         return !exception;
     }
 
@@ -7838,30 +7886,22 @@ namespace HoshimiLocal::HookMain {
         return true;
     }
 
-    // Loads models/<name> as a replacement bundle and hands it to onComplete; false and sets
-    // failure when the file cannot be read or the bundle cannot be loaded. The bundle is unloaded
-    // on failure, so the caller gets nothing on either path.
-    bool LoadReplacementBundleFile(const std::string& name, const std::filesystem::path& bundlePath,
-                                   void* onComplete, void* onComplete_invoke_mtd,
+    // Reads models/<bundlePath> into a managed byte array and loads it as an AssetBundle in
+    // memory. On success *bundle holds the loaded bundle and *fileSize its length; on failure
+    // *bundle is null and *failure explains why. Shared by the chibi hair and the model paths.
+    void LoadReplacementBundleFile(const std::filesystem::path& bundlePath, void** bundle,
                                    size_t* fileSize, std::string* failure) {
         static auto byteKlass = Il2cppUtils::GetClass("mscorlib.dll", "System", "Byte");
         if (!byteKlass) {
             *failure = "System.Byte class not found";
-            return false;
+            return;
         }
         using LoadFromMemoryInternal_t = void* (*)(void*, uint32_t);
         static auto LoadFromMemory_Internal = reinterpret_cast<LoadFromMemoryInternal_t>(
                 Il2cppUtils::il2cpp_resolve_icall("UnityEngine.AssetBundle::LoadFromMemory_Internal(System.Byte[],System.UInt32)"));
         if (!LoadFromMemory_Internal) {
             *failure = "AssetBundle.LoadFromMemory_Internal icall not found";
-            return false;
-        }
-        using Unload_t = void (*)(void*, bool);
-        static auto Unload = reinterpret_cast<Unload_t>(
-                Il2cppUtils::il2cpp_resolve_icall("UnityEngine.AssetBundle::Unload(System.Boolean)"));
-        if (!Unload) {
-            *failure = "AssetBundle.Unload icall not found";
-            return false;
+            return;
         }
 
         void* il2cppBytes = nullptr;
@@ -7900,41 +7940,33 @@ namespace HoshimiLocal::HookMain {
         }
 
         if (!il2cppBytes) {
-            return false;
+            return;
         }
 
-        void* bundle = LoadFromMemory_Internal(il2cppBytes, 0);
-        if (!bundle) {
+        *bundle = LoadFromMemory_Internal(il2cppBytes, 0);
+        if (!*bundle) {
             *failure = "LoadFromMemory_Internal returned null";
-            return false;
         }
-
-        // Invoke onComplete with the bundle, null (LoadError) and the trailing MethodInfo.
-        const auto onComplete_invoke = reinterpret_cast<void (*)(void*, void*, void*, void*)>(
-                onComplete_invoke_mtd->methodPointer
-        );
-        onComplete_invoke(onComplete, bundle, nullptr, onComplete_invoke_mtd);
-        return true;
     }
 
     // True when the name is exactly one of the three bundles of one character's chibi hair:
     // spi_sd_chr_hair_<asset>, with optional .atlas and .skl suffixes. <asset> consists of
-    // lower-case letters, digits and hyphens.
-    bool IsChibiHairBundleName(std::string_view name) {
+    // lower-case letters, digits and hyphens. Returns the asset ID without the suffix so all
+    // three requests share one decision; nullopt when the name is not a chibi hair bundle.
+    std::optional<std::string> GetChibiHairAssetName(std::string_view name) {
         constexpr std::string_view prefix = "spi_sd_chr_hair_";
-        if (name.size() <= prefix.size() || !name.starts_with(prefix)) return false;
+        if (name.size() <= prefix.size() || !name.starts_with(prefix)) return std::nullopt;
         std::string_view asset = name.substr(prefix.size());
-        for (const std::string_view suffix : {std::string_view(), std::string_view(".atlas"), std::string_view(".skl")}) {
-            if (asset.size() > suffix.size() && asset.ends_with(suffix)) {
-                asset = asset.substr(0, asset.size() - suffix.size());
-                break;
-            }
+        if (asset.ends_with(".atlas")) {
+            asset.remove_suffix(6);
+        } else if (asset.ends_with(".skl")) {
+            asset.remove_suffix(4);
         }
-        if (asset.empty()) return false;
+        if (asset.empty()) return std::nullopt;
         for (const char c : asset) {
-            if (!(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') && c != '-') return false;
+            if (!(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') && c != '-') return std::nullopt;
         }
-        return true;
+        return std::string(asset);
     }
 
     // Decides once per asset whether all three chibi hair bundles can be replaced together: only
@@ -7948,17 +7980,20 @@ namespace HoshimiLocal::HookMain {
             std::lock_guard lock(mutex);
             const auto iter = decisions.find(asset);
             if (iter != decisions.end()) return iter->second;
-            const bool enabled = std::all_of({"", ".atlas", ".skl"}, [&](const char* suffix) {
-                return std::filesystem::exists(Local::GetBasePath() / "models" /
-                        (std::string("spi_sd_chr_hair_") + asset + suffix + ".unity3d"));
-            });
+            const std::initializer_list<std::string_view> suffixes{"", ".atlas", ".skl"};
+            const bool enabled = std::all_of(suffixes.begin(), suffixes.end(),
+                    [&](std::string_view suffix) {
+                        std::error_code error;
+                        return std::filesystem::is_regular_file(Local::GetBasePath() / "models" /
+                                (std::string("spi_sd_chr_hair_") + asset + std::string(suffix) + ".unity3d"), error);
+                    });
             decisions.emplace(asset, enabled);
             return enabled;
         }
 
         void SetDisabled(const std::string& asset) {
             std::lock_guard lock(mutex);
-            decisions.emplace(asset, false);
+            decisions.insert_or_assign(asset, false);
         }
     }
 
@@ -7973,6 +8008,10 @@ namespace HoshimiLocal::HookMain {
         if (name.find('/') != std::string::npos || name.find('\\') != std::string::npos ||
             name.find("..") != std::string::npos) {
             return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
+        }
+        if (Config::debugImageResourceLog &&
+            name.find("spi_sd_chr_hair_") != std::string::npos) {
+            Log::DebugFmt("[ModelReplace] chibi hair bundle requested: %s", name.c_str());
         }
         if (name.size() >= 8 && name.compare(name.size() - 8, 8, ".unity3d") == 0) {
             // keep as-is
@@ -7991,13 +8030,12 @@ namespace HoshimiLocal::HookMain {
 
         // The 2D chibi hair consists of three bundles that must be replaced together. Their
         // internal asset names already match the requested name, so none of the model mapping,
-        // validation or body rename applies to them.
-        if (IsChibiHairBundleName(requestedAsset)) {
-            if (Config::debugImageResourceLog) {
-                Log::DebugFmt("[ModelReplace] chibi hair bundle requested: %s", name.c_str());
-            }
-            const auto asset = requestedAsset.substr(std::string_view("spi_sd_chr_hair_").size());
-            if (!ChibiHairReplace::IsEnabled(asset)) {
+        // validation or body rename applies to them. The requested name is logged above, before
+        // every early return, so a phone log shows the exact requested name in every case.
+        // A request without the .unity3d ending is handled exactly like one with it; the ending is
+        // appended to `name` above, so `requestedAsset` is the same in both cases.
+        if (const auto chibiAsset = GetChibiHairAssetName(requestedAsset); chibiAsset) {
+            if (!ChibiHairReplace::IsEnabled(*chibiAsset)) {
                 return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
             }
             // Read from models/ (not local-files/models) to avoid FilesChecker wiping.
@@ -8019,12 +8057,20 @@ namespace HoshimiLocal::HookMain {
             }
             size_t fileSize = 0;
             std::string failure;
-            if (!LoadReplacementBundleFile(requestedAsset, bundlePath, onComplete, onComplete_invoke_mtd, &fileSize, &failure)) {
+            void* bundle = nullptr;
+            LoadReplacementBundleFile(bundlePath, &bundle, &fileSize, &failure);
+            if (!bundle) {
                 // One failure means the other two would mix with the official part, so stop replacing.
                 Log::ErrorFmt("[ModelReplace] %s: %s, using original", name.c_str(), failure.c_str());
-                ChibiHairReplace::SetDisabled(asset);
+                ChibiHairReplace::SetDisabled(*chibiAsset);
                 return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
             }
+
+            // Invoke onComplete with the bundle, null (LoadError) and the trailing MethodInfo.
+            const auto onComplete_invoke = reinterpret_cast<void (*)(void*, void*, void*, void*)>(
+                    onComplete_invoke_mtd->methodPointer
+            );
+            onComplete_invoke(onComplete, bundle, nullptr, onComplete_invoke_mtd);
             Log::InfoFmt("[ModelReplace] %s replaced (%zu bytes)", name.c_str(), fileSize);
             return;
         }
@@ -8072,64 +8118,11 @@ namespace HoshimiLocal::HookMain {
             return useOriginal();
         }
 
+        // Load the replacement bundle with the same shared function the chibi path uses.
         void* bundle = nullptr;
         size_t fileSize = 0;
         std::string failure;
-        {
-            // Load the replacement bundle into memory.
-            static auto byteKlass = Il2cppUtils::GetClass("mscorlib.dll", "System", "Byte");
-            if (!byteKlass) {
-                failure = "System.Byte class not found";
-            } else {
-                using LoadFromMemoryInternal_t = void* (*)(void*, uint32_t);
-                static auto LoadFromMemory_Internal = reinterpret_cast<LoadFromMemoryInternal_t>(
-                        Il2cppUtils::il2cpp_resolve_icall("UnityEngine.AssetBundle::LoadFromMemory_Internal(System.Byte[],System.UInt32)"));
-                if (!LoadFromMemory_Internal) {
-                    failure = "AssetBundle.LoadFromMemory_Internal icall not found";
-                } else {
-                    void* il2cppBytes = nullptr;
-                    try {
-                        std::ifstream file(bundlePath, std::ios::binary);
-                        if (!file.is_open()) {
-                            failure = "cannot open bundle at " + bundlePath.string();
-                        } else {
-                            file.seekg(0, std::ios::end);
-                            const auto tmpFileSize = file.tellg();
-                            if (tmpFileSize <= 0) {
-                                failure = "bundle is empty or unreadable at " + bundlePath.string();
-                            } else {
-                                fileSize = static_cast<size_t>(tmpFileSize);
-                                file.seekg(0, std::ios::beg);
-                                std::vector<uint8_t> bytes(fileSize);
-                                file.read(reinterpret_cast<char*>(bytes.data()), fileSize);
-                                if (!file.good()) {
-                                    failure = "failed to read bundle at " + bundlePath.string();
-                                } else {
-                                    auto il2cppBytesArray = UnityResolve::UnityType::Array<uint8_t>::New(byteKlass, bytes.size());
-                                    if (!il2cppBytesArray) {
-                                        failure = "failed to allocate managed byte array";
-                                    } else {
-                                        std::memcpy(reinterpret_cast<void*>(il2cppBytesArray->GetData()), bytes.data(), bytes.size());
-                                        il2cppBytes = il2cppBytesArray;
-                                    }
-                                }
-                            }
-                        }
-                    } catch (const std::exception& e) {
-                        failure = std::string("exception: ") + e.what();
-                    } catch (...) {
-                        failure = "unknown exception";
-                    }
-
-                    if (il2cppBytes) {
-                        bundle = LoadFromMemory_Internal(il2cppBytes, 0);
-                        if (!bundle) {
-                            failure = "LoadFromMemory_Internal returned null";
-                        }
-                    }
-                }
-            }
-        }
+        LoadReplacementBundleFile(bundlePath, &bundle, &fileSize, &failure);
         if (!bundle) {
             Log::ErrorFmt("[ModelReplace] %s: %s, using original", name.c_str(), failure.c_str());
             return useOriginal();
@@ -8142,8 +8135,10 @@ namespace HoshimiLocal::HookMain {
             Log::ErrorFmt("[ModelReplace] %s: %s, using original", name.c_str(), failure.c_str());
             return useOriginal();
         }
-        // A body with another name is renamed once it is loaded (see AssetBundleRequest_GetResult).
-        if (modelPart == "body" && assetPath != requestedAsset && !GetObjectSetNameMethod()) {
+        // A body whose own name differs from the requested name is renamed once it is loaded
+        // (see AssetBundleRequest_GetResult); one that already matches needs neither rename nor
+        // the set_name method.
+        if (modelPart == "body" && GetAssetStem(assetPath) != requestedAsset && !GetObjectSetNameMethod()) {
             Unload(bundle, true);
             Log::ErrorFmt("[ModelReplace] %s: Object.set_name not found, using original", name.c_str());
             return useOriginal();
