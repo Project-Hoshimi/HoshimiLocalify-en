@@ -2,8 +2,11 @@ package io.github.tokanada.hoshimi.localify
 
 import android.app.Activity
 import android.content.Intent
+import android.util.Log
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import io.github.tokanada.hoshimi.localify.hairpacks.HairPackFileList
+import io.github.tokanada.hoshimi.localify.hairpacks.HairPackStore
 import io.github.tokanada.hoshimi.localify.hookUtils.FilesChecker
 import io.github.tokanada.hoshimi.localify.mainUtils.json
 import io.github.tokanada.hoshimi.localify.models.IdolyprideConfig
@@ -181,5 +184,28 @@ fun <T> T.onClickStartGame(requestedPackage: String? = null) where T : Activity,
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
     }
 
+    putHairPacks(intent, gamePackageName)
+
     startActivity(intent)
+}
+
+/** Tells the game which hair pack files to use and lets it read exactly those files. */
+private fun Activity.putHairPacks(intent: Intent, gamePackageName: String) {
+    try {
+        val store = HairPackStore(File(filesDir, HairPackStore.FOLDER_NAME))
+        val list = HairPackFileList.build(store.packs()) { pack, file ->
+            val uri = FileProvider.getUriForFile(
+                this,
+                "${BuildConfig.APPLICATION_ID}.fileprovider",
+                store.file(pack, file)
+            )
+            grantUriPermission(gamePackageName, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            uri.toString()
+        }
+        intent.putExtra(HairPackFileList.EXTRA_NAME, list.toJson())
+    }
+    catch (e: Exception) {
+        // Without the extra the game keeps the files it has.
+        Log.e(TAG, "Cannot send the hair packs to the game", e)
+    }
 }

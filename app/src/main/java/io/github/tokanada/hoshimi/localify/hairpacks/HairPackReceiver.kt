@@ -1,0 +1,79 @@
+package io.github.tokanada.hoshimi.localify.hairpacks
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.util.Log
+import io.github.tokanada.hoshimi.localify.BuildConfig
+import io.github.tokanada.hoshimi.localify.HoshimiHookMain
+import io.github.tokanada.hoshimi.localify.TAG
+import io.github.tokanada.hoshimi.localify.hookUtils.FilesChecker
+import java.io.File
+import java.io.IOException
+import kotlin.concurrent.thread
+
+
+/**
+ * Game side of the hair packs: reads the [HairPackFileList.EXTRA_NAME] extra and mirrors the files
+ * into hoshimi-local/models, where the native hooks look for them. Never throws.
+ */
+object HairPackReceiver {
+    private const val AUTHORITY = "${BuildConfig.APPLICATION_ID}.fileprovider"
+
+    private var lastExtra: String? = null
+    private var appliedContent: Map<String, String>? = null
+
+    /**
+     * Called for every intent seen in the main game process, repeatedly for the same one. The first
+     * list is applied, once per process. The game may already have loaded models by the time another
+     * list arrives, so that one only asks for a restart. Without the extra the current files stay.
+     */
+    @Synchronized
+    fun onIntent(context: Context, intent: Intent?) {
+        try {
+            val extra = intent?.getStringExtra(HairPackFileList.EXTRA_NAME) ?: return
+            if (extra == lastExtra) return
+            lastExtra = extra
+
+            val list = HairPackFileList.parse(extra, AUTHORITY)
+            val applied = appliedContent
+            if (applied == null) {
+                appliedContent = list.contentKey
+                val appContext = context.applicationContext ?: context
+                thread(name = "HoshimiHairPacks") { apply(appContext, list) }
+            }
+            else if (applied != list.contentKey) {
+                Log.i(TAG, "[HairPacks] The list changed; it is applied after a restart")
+                HoshimiHookMain.showToast(restartMessage(context))
+            }
+        }
+        catch (t: Throwable) {
+            Log.e(TAG, "[HairPacks] Cannot read the hair pack list, keeping the current files", t)
+        }
+    }
+
+    private fun apply(context: Context, list: HairPackFileList) {
+        try {
+            val folder = File(File(context.filesDir, FilesChecker.localizationFilesDir), "models")
+            val result = HairPackMirror(
+                folder,
+                open = { uri ->
+                    context.contentResolver.openInputStream(Uri.parse(uri))
+                        ?: throw IOException("no data")
+                },
+                logError = { message, error -> Log.e(TAG, "[HairPacks] $message", error) }
+            ).apply(list)
+            Log.i(TAG, "[HairPacks] Applied ${list.files.size} file(s): $result")
+        }
+        catch (t: Throwable) {
+            Log.e(TAG, "[HairPacks] Cannot apply the hair packs", t)
+        }
+    }
+
+    private fun restartMessage(context: Context): String =
+        when (context.resources.configuration.locales.get(0).language) {
+            "ko" -> "헤어 팩이 변경되었습니다. 적용하려면 게임을 완전히 재시작하세요."
+            "zh" -> "发型包已更改，请完全重启游戏以应用。"
+            else -> "Hair packs changed. Fully restart the game to apply them."
+        }
+}
