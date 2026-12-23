@@ -258,6 +258,14 @@ class HoshimiHookMain : IXposedHookLoadPackage, IXposedHookZygoteInit {
     }
 
     /**
+     * The first launch extra is applied only after [initIprConfig] finishes creating and checking the
+     * hoshimi-local folder. Without this, the background thread might delete a game file that
+     * [FilesChecker.initAndCheck] is still reading or writing.
+     */
+    @Volatile
+    private var iprConfigReady = false
+
+    /**
      * A launcher start has no extras: the module app answers `requestConfig` by starting the running
      * game activity again. The game's onNewIntent calls setIntent (checked in 6.0.3), so the next
      * onResume sees the answer in Activity.getIntent(). It does not call Activity.onNewIntent, though,
@@ -271,7 +279,7 @@ class HoshimiHookMain : IXposedHookLoadPackage, IXposedHookZygoteInit {
                         if (!mainProcess) return
                         val activity = param.args.firstOrNull { it is Activity } as? Activity ?: return
                         val intent = param.args.firstOrNull { it is Intent } as? Intent
-                        HairPackReceiver.onIntent(activity, intent)
+                        HairPackReceiver.onIntent(activity, intent, iprConfigReady)
                     }
                 })
         }
