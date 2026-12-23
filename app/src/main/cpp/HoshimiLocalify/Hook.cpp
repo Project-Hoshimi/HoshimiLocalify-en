@@ -680,6 +680,9 @@ namespace HoshimiLocal::HookMain {
     namespace ModelReplaceNames {
         std::mutex mutex{};
         std::unordered_map<std::string, std::string> realNames{};
+        // Assets whose body rename failed: the replacement cannot be used, so the original is
+        // loaded for them for the rest of the process.
+        std::unordered_set<std::string> failedRenames{};
 
         void Set(const std::string& requestedName, const std::string& realName) {
             std::lock_guard lock(mutex);
@@ -692,6 +695,16 @@ namespace HoshimiLocal::HookMain {
             realNames.erase(requestedName);
         }
 
+        void AddFailedRename(const std::string& requestedName) {
+            std::lock_guard lock(mutex);
+            failedRenames.insert(requestedName);
+        }
+
+        bool IsRenameFailed(const std::string& requestedName) {
+            std::lock_guard lock(mutex);
+            return failedRenames.count(requestedName) > 0;
+        }
+
         // Returns an empty string when the name is not replaced.
         std::string Find(const std::string& requestedName) {
             std::lock_guard lock(mutex);
@@ -701,14 +714,13 @@ namespace HoshimiLocal::HookMain {
     }
 
     struct LoadHistoryEntry {
-        std::string name;      // the name the game asked for
-        std::string realName;  // the name given to Unity instead; empty when not replaced
+        std::string name;        // the name the game asked for
+        std::string realName;    // the name given to Unity instead; empty when not replaced
+        bool nullLogged = false; // the null-result error for this request was logged
+        bool handled = false;    // a result arrived; remove the entry without logging again
     };
     std::unordered_map<void*, LoadHistoryEntry> loadHistory{};
     std::mutex loadHistoryMutex{};
-    // Assets whose body rename failed: the replacement cannot be used, so the original is loaded
-    // for them for the rest of the process.
-    std::unordered_set<std::string> failedBodyRenames{};
 
     // The asset's own name without folders and extension: Unity reports container paths
     // ("assets/mdl_chr_x_body.prefab"), but the game compares plain names.
@@ -727,11 +739,6 @@ namespace HoshimiLocal::HookMain {
         }
 
         auto realName = ModelReplaceNames::Find(nameStr);
-        // A body whose rename failed can no longer be used: load the original for it (point 11).
-        if (!realName.empty() && nameStr.ends_with("_body") && failedBodyRenames.count(nameStr)) {
-            Log::InfoFmt("[ModelReplace] asset %s: rename failed before, loading the original", nameStr.c_str());
-            realName.clear();
-        }
         Il2cppString* loadName = name;
         uint32_t loadNameHandle = 0;
         if (!realName.empty()) {
@@ -761,50 +768,61 @@ namespace HoshimiLocal::HookMain {
 
     DEFINE_HOOK(void*, AssetBundleRequest_GetResult, (void* self)) {
         auto result = AssetBundleRequest_GetResult_Orig(self);
-        std::unique_lock lock(loadHistoryMutex);
-        if (const auto iter = loadHistory.find(self); iter != loadHistory.end()) {
-            const auto [name, realName] = iter->second;
-            bool handled = false;
-            if (result && !realName.empty() && name.ends_with("_body")) {
-                // The game reads the character code from the body's object name, and story photos are
-                // uploaded with that character. Give a body built for another outfit the requested name.
-                if (SetObjectName(result, name)) {
-                    handled = true;
+        std::string name, realName;
+        bool needRename = false, logNull = false;
+        {
+            std::lock_guard lock(loadHistoryMutex);
+            if (const auto iter = loadHistory.find(self); iter != loadHistory.end()) {
+                auto& entry = iter->second;
+                if (entry.handled) {
+                    // The request was already completed or failed: drop its entry now.
+                    loadHistory.erase(iter);
                 } else {
-                    // The replacement cannot be renamed, so it can no longer be used: keep the
-                    // original for this body for the rest of the process.
-                    Log::ErrorFmt("[ModelReplace] asset %s: failed to rename %s", name.c_str(), realName.c_str());
-                    lock.unlock();
-                    failedBodyRenames.insert(name);
-                    handled = true;
-                }
-            } else if (result) {
-                handled = true;
-            } else {
-                // The result is null while the request has not completed yet: log at most once per
-                // request and keep the entry so a later completed result is still handled. A new
-                // request at the same address overwrites the entry (see AssetBundle_LoadAssetAsync),
-                // and the entry is removed as soon as the request completes or fails permanently.
-                static std::mutex nullLogMutex{};
-                static std::unordered_set<void*> nullLogged{};
-                std::string nullError;
-                {
-                    std::lock_guard lock(nullLogMutex);
-                    if (nullLogged.insert(self).second && !realName.empty()) {
-                        nullError = "[ModelReplace] asset " + name + ": loading " + realName + " returned null";
+                    name = entry.name;
+                    realName = entry.realName;
+                    if (result && !realName.empty() && name.ends_with("_body")) {
+                        // The game reads the character code from the body's object name, and story
+                        // photos are uploaded with that character. Give a body built for another
+                        // outfit the requested name.
+                        needRename = true;
+                    } else if (result) {
+                        entry.handled = true;
+                    } else if (!entry.nullLogged && !realName.empty()) {
+                        // The result is null while the request has not completed yet: log once per
+                        // request and keep the entry so a later completed result is still handled.
+                        entry.nullLogged = true;
+                        logNull = true;
                     }
                 }
-                if (!nullError.empty()) Log::ErrorFmt("%s", nullError.c_str());
             }
-            if (handled) loadHistory.erase(iter);
-
-            if (Config::debugImageResourceLog) {
-                // The result is null when the bundle has no asset with the requested name.
-                const auto assetClass = result ? Il2cppUtils::get_class_from_instance(result) : nullptr;
-                const char* typeName = assetClass ? static_cast<Il2cppUtils::Il2CppClassHead*>(assetClass)->name : "<null>";
-                Log::DebugFmt("ResourceDebug[AssetBundleRequest.GetResult]: asset=%s type=%s",
-                              name.c_str(), typeName);
+        }
+        if (logNull) {
+            Log::ErrorFmt("[ModelReplace] asset %s: loading %s returned null", name.c_str(), realName.c_str());
+        }
+        if (needRename) {
+            // The managed rename call runs without the lock held.
+            if (SetObjectName(result, name)) {
+                std::lock_guard lock(loadHistoryMutex);
+                if (const auto iter = loadHistory.find(self); iter != loadHistory.end()) {
+                    iter->second.handled = true;
+                }
+            } else {
+                // The replacement cannot be renamed, so it can no longer be used: keep the
+                // original for this body for the rest of the process.
+                Log::ErrorFmt("[ModelReplace] asset %s: failed to rename %s", name.c_str(), realName.c_str());
+                ModelReplaceNames::AddFailedRename(name);
+                std::lock_guard lock(loadHistoryMutex);
+                if (const auto iter = loadHistory.find(self); iter != loadHistory.end()) {
+                    iter->second.handled = true;
+                }
             }
+        }
+        if (Config::debugImageResourceLog) {
+            // The result is null when the bundle has no asset with the requested name.
+            const auto assetClass = result ? Il2cppUtils::get_class_from_instance(result) : nullptr;
+            const char* typeName = assetClass ? static_cast<Il2cppUtils::Il2CppClassHead*>(assetClass)->name : "<null>";
+            Log::DebugFmt("ResourceDebug[AssetBundleRequest.GetResult]: asset=%s type=%s",
+                          name.c_str(), typeName);
         }
         return result;
     }
@@ -8078,6 +8096,14 @@ namespace HoshimiLocal::HookMain {
         // Only hook mdl_chr_*_hair and mdl_chr_*_body models.
         const auto modelPart = GetReplaceableModelPart(requestedAsset);
         if (modelPart.empty()) {
+            return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
+        }
+
+        // A body whose rename failed earlier in this process cannot use the replacement: load the
+        // original before any replacement file is read.
+        if (modelPart == "body" && ModelReplaceNames::IsRenameFailed(requestedAsset)) {
+            Log::InfoFmt("[ModelReplace] %s: rename failed before, loading the original", name.c_str());
+            ModelReplaceNames::Remove(requestedAsset);
             return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
         }
 
