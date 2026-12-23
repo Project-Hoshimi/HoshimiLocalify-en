@@ -32,6 +32,7 @@ import io.github.tokanada.hoshimi.localify.ui.components.IPTabRow
 import io.github.tokanada.hoshimi.localify.ui.components.icons.AutoFixHigh
 import io.github.tokanada.hoshimi.localify.ui.pages.subPages.AboutPage
 import io.github.tokanada.hoshimi.localify.ui.pages.subPages.AdvanceSettingsPage
+import io.github.tokanada.hoshimi.localify.ui.pages.subPages.HairPacksPage
 import io.github.tokanada.hoshimi.localify.ui.pages.subPages.HomePage
 import io.github.tokanada.hoshimi.localify.ui.pages.subPages.PrivateServerPage
 
@@ -63,6 +64,7 @@ fun SettingsTabs(modifier: Modifier = Modifier,
                     1 -> HomePage(modifier, context = context, previewData = previewData, screenH = screenH)
                     2 -> AdvanceSettingsPage(modifier, context = context, previewData = previewData, screenH = screenH)
                     3 -> PrivateServerPage(modifier, context = context, previewData = previewData, screenH = screenH)
+                    4 -> HairPacksPage(modifier, context = context, screenH = screenH)
                 }
             }
         }
