@@ -2,6 +2,8 @@ package io.github.tokanada.hoshimi.localify.hairpacks
 
 import io.github.tokanada.hoshimi.localify.hairpacks.HairPackTestData.catalog
 import io.github.tokanada.hoshimi.localify.hairpacks.HairPackTestData.installed
+import io.github.tokanada.hoshimi.localify.hairpacks.HairPackTestData.installedChibi
+import io.github.tokanada.hoshimi.localify.hairpacks.HairPackTestData.installedOutfit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -57,10 +59,63 @@ class HairPackRulesTest {
         val pack = installed("a", mapOf(fancy to "main", "tst-hair-11" to "acc-1"))
         val off = installed("b", mapOf(fancy to "main"))
         val other = installed("c", mapOf("tst-hair-00" to "main"), enabled = true)
-        assertNull(HairPackRules.findConflict(pack, listOf(pack.copy(enabled = true), off, other)))
+        assertNull(HairPackRules.findConflict(pack, listOf(pack.copy(enabled = true), off, other), catalog))
 
         val on = off.copy(enabled = true)
-        assertEquals(HairPackRules.Conflict(fancy, on), HairPackRules.findConflict(pack, listOf(pack, other, on)))
+        assertEquals(HairPackRules.Conflict(fancy, on), HairPackRules.findConflict(pack, listOf(pack, other, on), catalog))
+    }
+
+    @Test
+    fun outfitAssignmentsHaveASingleTargetAndNoSlots() {
+        val pack = installedOutfit("a")
+        assertTrue(HairPackRules.defaultSlots(pack, "tst-cos-00", catalog).isEmpty())
+        assertTrue(HairPackRules.isValid(pack, "tst-cos-00", emptyMap(), catalog))
+        assertTrue(HairPackRules.isValid(pack, "tst-cos-01", emptyMap(), catalog))
+        assertFalse(HairPackRules.isValid(pack, null, emptyMap(), catalog))
+        assertFalse(HairPackRules.isValid(pack, "tst-cos-00", mapOf("tst-cos-00" to "body"), catalog))
+        // Hair assets, unknown costumes and another character's costume are not outfit targets.
+        assertFalse(HairPackRules.isValid(pack, "tst-hair-00", emptyMap(), catalog))
+        assertFalse(HairPackRules.isValid(pack, "tst-hair-10", emptyMap(), catalog))
+        assertFalse(HairPackRules.isValid(pack, "tst-cos-99", emptyMap(), catalog))
+        assertFalse(HairPackRules.isValid(pack, "abc-cos-00", emptyMap(), catalog))
+        // The target stored in slots is still checked for hair packs.
+        assertTrue(HairPackRules.isValid(installedChibi("c"), fancy, mapOf(fancy to "main"), catalog))
+    }
+
+    @Test
+    fun outfitAndHairConflictsCompareFinalGameFiles() {
+        // Outfit pack for tst-cos-01: body tst-cost-00, icon tst-cos-icon-01, hair tst-hair-10.
+        val outfit = installedOutfit("o", target = "tst-cos-01", enabled = true)
+        val hair = installed("h", mapOf(fancy to "main"), enabled = true)
+        assertEquals(HairPackRules.Conflict("tst-hair-10", hair),
+            HairPackRules.findConflict(outfit, listOf(outfit, hair), catalog))
+        assertEquals(HairPackRules.Conflict("tst-hair-10", outfit),
+            HairPackRules.findConflict(hair, listOf(outfit, hair), catalog))
+        // A pack switched off does not conflict.
+        assertNull(HairPackRules.findConflict(outfit, listOf(outfit, hair.copy(enabled = false)), catalog))
+        assertNull(HairPackRules.findConflict(hair, listOf(outfit.copy(enabled = false), hair), catalog))
+
+        // tst-cos-00 shares its default hair: the outfit does not claim tst-hair-00.
+        val shared = installedOutfit("s", target = "tst-cos-00", enabled = true)
+        val sharedHair = installed("h0", mapOf("tst-hair-00" to "main"), enabled = true)
+        assertNull(HairPackRules.findConflict(shared, listOf(shared, sharedHair), catalog))
+        assertNull(HairPackRules.findConflict(sharedHair, listOf(shared, sharedHair), catalog))
+
+        // Two costumes that share a body claim the same body file.
+        val other = installedOutfit("p", target = "tst-cos-02", enabled = true)
+        assertEquals(HairPackRules.Conflict("tst-cost-00", other),
+            HairPackRules.findConflict(shared, listOf(shared, other), catalog))
+    }
+
+    @Test
+    fun chibiFilesConflictWithOtherEnabledPacks() {
+        val chibi = installedChibi("a", target = "tst-hair-10", chibiTarget = "tst-hair-10", enabled = true)
+        val hair = installed("b", mapOf("tst-hair-10" to "main"), enabled = true)
+        assertEquals(HairPackRules.Conflict("tst-hair-10", hair),
+            HairPackRules.findConflict(chibi, listOf(chibi, hair), catalog))
+        // Inactive chibi files are not claimed.
+        val inactive = chibi.copy(target = "tst-hair-00", slots = mapOf("tst-hair-00" to "main"))
+        assertNull(HairPackRules.findConflict(inactive, listOf(inactive, hair), catalog))
     }
 
     @Test

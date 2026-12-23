@@ -1,6 +1,9 @@
 package io.github.tokanada.hoshimi.localify.hairpacks
 
 import io.github.tokanada.hoshimi.localify.hairpacks.HairPackTestData.assertError
+import io.github.tokanada.hoshimi.localify.hairpacks.HairPackTestData.chibiJson
+import io.github.tokanada.hoshimi.localify.hairpacks.HairPackTestData.chibiPack
+import io.github.tokanada.hoshimi.localify.hairpacks.HairPackTestData.outfitPack
 import io.github.tokanada.hoshimi.localify.hairpacks.HairPackTestData.model
 import io.github.tokanada.hoshimi.localify.hairpacks.HairPackTestData.modelJson
 import io.github.tokanada.hoshimi.localify.hairpacks.HairPackTestData.packJson
@@ -108,7 +111,8 @@ class HairPackReaderTest {
         check(HairPackError.MANIFEST_INVALID, "{")
         check(HairPackError.MANIFEST_INVALID, """{"formatVersion":1,"id":"pack"}""")
         check(HairPackError.MANIFEST_INVALID, packJson(modelJson("main", "other")))
-        check(HairPackError.UNSUPPORTED_VERSION, """{"formatVersion":2}""")
+        check(HairPackError.UNSUPPORTED_VERSION, """{"formatVersion":3}""")
+        check(HairPackError.MANIFEST_INVALID, """{"formatVersion":2}""")
         check(HairPackError.BAD_ID, packJson(main, id = "Pack"))
         check(HairPackError.BAD_ID, packJson(main, id = "a".repeat(65)))
         check(HairPackError.BAD_ID, packJson(modelJson("../main", "main")))
@@ -119,6 +123,146 @@ class HairPackReaderTest {
         check(HairPackError.MAIN_MODEL_COUNT, packJson(modelJson("main")))
         check(HairPackError.MAIN_MODEL_COUNT, packJson(main, modelJson("b", "main")))
         check(HairPackError.MAIN_MODEL_COUNT, packJson())
+    }
+
+    @Test
+    fun versionOnePacksMayNotUseTheNewFields() {
+        val main = modelJson("main", "main")
+        assertError(HairPackError.MANIFEST_INVALID) { read(packWith(packJson(main, type = "hair"))) }
+        assertError(HairPackError.MANIFEST_INVALID) {
+            read(packWith(packJson(main, type = "outfit")))
+        }
+        assertError(HairPackError.MANIFEST_INVALID) {
+            read(packWith(packJson(main, chibi = chibiJson())))
+        }
+    }
+
+    @Test
+    fun readsVersionTwoHairPacksWithAndWithoutChibi() {
+        val plain = read(chibiPack(withChibi = false)).pack
+        assertEquals(HairPackType.HAIR, plain.type)
+        assertFalse(plain.hasChibi)
+        assertFalse(plain.isChibiActive("tst-hair-00"))
+        assertFalse(plain.isChibiActive(null))
+
+        val withChibi = read(chibiPack("pack", content = "c"))
+        val pack = withChibi.pack
+        assertEquals(HairPackType.HAIR, pack.type)
+        assertTrue(pack.hasChibi)
+        assertEquals("tst-hair-00", pack.chibi!!.target)
+        assertFalse(pack.isChibiActive())
+        assertFalse(pack.isChibiActive("tst-hair-10"))
+        assertTrue(pack.isChibiActive("tst-hair-00"))
+        assertEquals(sha256(model("c chibi texture")), pack.chibi!!.texture.sha256)
+        assertEquals(sha256(model("c chibi atlas")), pack.chibi!!.atlas.sha256)
+        assertEquals(sha256(model("c chibi skeleton")), pack.chibi!!.skeleton.sha256)
+        assertEquals(setOf("main.unity3d", "_chibi_texture.unity3d", "_chibi_atlas.unity3d", "_chibi_skeleton.unity3d"),
+            withChibi.folder.list()!!.toSet())
+        assertArrayEquals(model("c chibi atlas"), File(withChibi.folder, pack.chibi!!.atlas.name).readBytes())
+    }
+
+    @Test
+    fun validatesTheChibi() {
+        val main = modelJson("main", "main")
+        fun json(chibi: String = chibiJson()) =
+            packJson(main, version = 2, type = "hair", chibi = chibi)
+
+        for (target in listOf("abc-hair-00", "tst", "tst_", "tst-", "TST-hair-00", "tst-hair-")) {
+            assertError(HairPackError.BAD_CHIBI_TARGET, target) {
+                read(packWith(json(chibiJson(target = target))))
+            }
+        }
+        // The three paths must be different.
+        assertError(HairPackError.DUPLICATE_FILE, "same") {
+            read(packWith(json(chibiJson(texture = "same", atlas = "same", skeleton = "s"))))
+        }
+        assertError(HairPackError.DUPLICATE_FILE, "models/main.unity3d") {
+            read(packWith(json(chibiJson(texture = "models/main.unity3d"))))
+        }
+        // Missing, unlisted and non-model chibi files.
+        assertError(HairPackError.FILE_MISSING, "chibi/skel.unity3d") {
+            read(packWith(json(), "chibi/tex.unity3d" to model("t"), "chibi/atlas.unity3d" to model("a")))
+        }
+        assertError(HairPackError.UNLISTED_FILE, "extra.bin") {
+            read(zip("pack.json" to json().toByteArray(), "models/main.unity3d" to model("main"),
+                "chibi/tex.unity3d" to model("t"), "chibi/atlas.unity3d" to model("a"),
+                "chibi/skel.unity3d" to model("s"), "extra.bin" to ByteArray(1)))
+        }
+        assertError(HairPackError.NOT_A_MODEL, "chibi/atlas.unity3d") {
+            read(packWith(json(), "chibi/tex.unity3d" to model("t"), "chibi/atlas.unity3d" to "junk".toByteArray(),
+                "chibi/skel.unity3d" to model("s")))
+        }
+        // Duplicate content: chibi against the model and among the chibi files.
+        assertError(HairPackError.SAME_MODEL_TWICE, "chibi/tex.unity3d") {
+            read(packWith(json(), "chibi/tex.unity3d" to model("main"),
+                "chibi/atlas.unity3d" to model("a"), "chibi/skel.unity3d" to model("s")))
+        }
+        assertError(HairPackError.SAME_MODEL_TWICE, "chibi/skel.unity3d") {
+            read(packWith(json(), "chibi/tex.unity3d" to model("same"),
+                "chibi/atlas.unity3d" to model("a"), "chibi/skel.unity3d" to model("same")))
+        }
+        // 8 MB per chibi file.
+        val limit = HairPackReader.MAX_CHIBI_BYTES.toInt()
+        val biggest = model("big").copyOf(limit)
+        read(packWith(json(), "chibi/tex.unity3d" to biggest,
+            "chibi/atlas.unity3d" to model("a"), "chibi/skel.unity3d" to model("s")))
+        assertError(HairPackError.FILE_TOO_LARGE, "chibi/tex.unity3d") {
+            read(packWith(json(), "chibi/tex.unity3d" to biggest.copyOf(limit + 1),
+                "chibi/atlas.unity3d" to model("a"), "chibi/skel.unity3d" to model("s")))
+        }
+        // The three files are optional as a group: a complete chibi is required.
+        assertError(HairPackError.FILE_MISSING, "chibi/tex.unity3d") {
+            read(packWith(json()))
+        }
+    }
+
+    @Test
+    fun readsValidOutfitPacks() {
+        val bodyOnly = read(outfitPack("pack", hair = false, icon = false)).pack
+        assertEquals(HairPackType.OUTFIT, bodyOnly.type)
+        assertTrue(bodyOnly.isOutfit)
+        assertFalse(bodyOnly.hasChibi)
+        assertNull(bodyOnly.chibi)
+        assertEquals(HairModelRole.BODY, bodyOnly.mainModel.role)
+        assertEquals(1, bodyOnly.models.size)
+
+        val full = read(outfitPack("pack", icon = true))
+        assertEquals(HairPackType.OUTFIT, full.pack.type)
+        assertEquals(listOf(HairModelRole.BODY, HairModelRole.HAIR), full.pack.models.map { it.role })
+        assertEquals("body", full.pack.mainModel.id)
+        assertEquals(listOf(HairModelRole.BODY, HairModelRole.HAIR),
+            full.pack.models.map { it.role })
+        assertEquals(2, full.pack.models.size)
+    }
+
+    @Test
+    fun validatesOutfitRolesAndIcons() {
+        fun check(error: HairPackError, vararg models: String, chibi: String? = null) {
+            val json = packJson(*models, version = 2, type = "outfit", chibi = chibi)
+            assertError(error) { read(packWith(json)) }
+        }
+        check(HairPackError.OUTFIT_ROLES)
+        check(HairPackError.OUTFIT_ROLES, modelJson("m", "hair"))
+        check(HairPackError.OUTFIT_ROLES, modelJson("a", "body"), modelJson("b", "body"))
+        check(HairPackError.OUTFIT_ROLES, modelJson("a", "body"), modelJson("h1", "hair"), modelJson("h2", "hair"))
+        check(HairPackError.OUTFIT_ROLES, modelJson("a", "body"), modelJson("m", "main"))
+        check(HairPackError.OUTFIT_ROLES, modelJson("a", "body"), modelJson("x", "accessory"))
+        check(HairPackError.CHIBI_NOT_ALLOWED, modelJson("a", "body"), chibi = chibiJson())
+        check(HairPackError.ICON_NOT_BODY, modelJson("a", "body"), modelJson("h", "hair", icon = true))
+        // The body may have an icon, and it must be a valid icon.
+        check(HairPackError.FILE_MISSING, modelJson("a", "body", icon = true))
+        val json = packJson(modelJson("body", "body", icon = true), version = 2, type = "outfit")
+        assertError(HairPackError.BAD_ICON, "icons/body.png") {
+            read(zip("pack.json" to json.toByteArray(), "models/body.unity3d" to model("body"),
+                "icons/body.png" to "JPEG".toByteArray()))
+        }
+        read(zip("pack.json" to json.toByteArray(), "models/body.unity3d" to model("body"),
+            "icons/body.png" to png(8, 8)))
+        // Unknown type and missing type.
+        assertError(HairPackError.MANIFEST_INVALID) { read(packWith(packJson(modelJson("main", "main"), version = 2))) }
+        assertError(HairPackError.MANIFEST_INVALID) {
+            read(packWith(packJson(modelJson("main", "main"), version = 2, type = "wigs")))
+        }
     }
 
     @Test

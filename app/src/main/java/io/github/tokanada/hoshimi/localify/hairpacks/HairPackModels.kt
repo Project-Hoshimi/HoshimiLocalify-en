@@ -31,7 +31,11 @@ enum class HairPackError {
     TARGET_IN_USE,          // hair asset, name of the other pack
     NO_TARGET,
     BAD_ASSIGNMENT,
-    PACK_NOT_FOUND
+    PACK_NOT_FOUND,
+    CHIBI_NOT_ALLOWED,
+    BAD_CHIBI_TARGET,       // target asset
+    OUTFIT_ROLES,
+    ICON_NOT_BODY           // file name
 }
 
 class HairPackException(val error: HairPackError, vararg val args: String) :
@@ -41,9 +45,17 @@ class HairPackException(val error: HairPackError, vararg val args: String) :
 // ---- pack.json ---------------------------------------------------------------------------------
 
 @Serializable
+enum class HairPackType {
+    @SerialName("hair") HAIR,
+    @SerialName("outfit") OUTFIT
+}
+
+@Serializable
 enum class HairModelRole {
     @SerialName("main") MAIN,
-    @SerialName("accessory") ACCESSORY
+    @SerialName("accessory") ACCESSORY,
+    @SerialName("body") BODY,
+    @SerialName("hair") HAIR
 }
 
 @Serializable
@@ -53,7 +65,9 @@ data class HairPackManifest(
     val name: String,
     val author: String? = null,
     val character: String,
-    val models: List<HairPackManifestModel>
+    val models: List<HairPackManifestModel>,
+    val type: HairPackType? = null,
+    val chibi: HairPackManifestChibi? = null
 )
 
 @Serializable
@@ -63,6 +77,14 @@ data class HairPackManifestModel(
     val role: HairModelRole,
     val file: String,
     val icon: String? = null
+)
+
+@Serializable
+data class HairPackManifestChibi(
+    val target: String,
+    val texture: String,
+    val atlas: String,
+    val skeleton: String
 )
 
 
@@ -85,11 +107,21 @@ data class InstalledHairModel(
     val icon: HairPackFile? = null
 )
 
+/** The optional chibi of a hair pack: three files, active only on its target hair. */
+@Serializable
+data class InstalledHairChibi(
+    val target: String,
+    val texture: HairPackFile,
+    val atlas: HairPackFile,
+    val skeleton: HairPackFile
+)
+
 /**
  * @property dir folder name inside the store.
- * @property target hair asset (style or costume) this pack replaces; null until the user picks one.
+ * @property target hair asset (style or costume) this pack replaces; for outfit packs the
+ *   costume ID of the character. Null until the user picks one.
  * @property slots replaced hair asset -> model id: the target itself plus its accessory hairs.
- *   An accessory hair that keeps the original model has no entry.
+ *   An accessory hair that keeps the original model has no entry. Empty for outfit packs.
  */
 @Serializable
 data class InstalledHairPack(
@@ -101,10 +133,27 @@ data class InstalledHairPack(
     val models: List<InstalledHairModel>,
     val enabled: Boolean = false,
     val target: String? = null,
-    val slots: Map<String, String> = emptyMap()
+    val slots: Map<String, String> = emptyMap(),
+    val type: HairPackType = HairPackType.HAIR,
+    val chibi: InstalledHairChibi? = null
 ) {
-    val mainModel: InstalledHairModel get() = models.first { it.role == HairModelRole.MAIN }
+    /** The model the pack is named after: the main model of a hair pack or the body of an outfit. */
+    val mainModel: InstalledHairModel get() = models.first { it.role == HairModelRole.MAIN || it.role == HairModelRole.BODY }
     val accessoryModels: List<InstalledHairModel> get() = models.filter { it.role == HairModelRole.ACCESSORY }
+
+    val isOutfit: Boolean get() = type == HairPackType.OUTFIT
+    val hasChibi: Boolean get() = chibi != null
+
+    /** Whether the chibi is used for the chosen [target] (the target must equal the chibi's own). */
+    fun isChibiActive(target: String? = this.target): Boolean =
+        chibi != null && chibi.target == target
+
+    /** Outfits with a shared default hair leave the pack's hair model out. */
+    fun isHairLeftOut(catalog: HairCatalog): Boolean =
+        isOutfit && catalog.outfit(character, target)?.hairShared == true
+
+    fun isBodyShared(catalog: HairCatalog): Boolean =
+        isOutfit && catalog.outfit(character, target)?.bodyShared == true
 
     fun model(id: String?): InstalledHairModel? = models.firstOrNull { it.id == id }
 }

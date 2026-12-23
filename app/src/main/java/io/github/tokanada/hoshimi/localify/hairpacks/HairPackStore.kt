@@ -99,7 +99,7 @@ class HairPackStore(private val root: File) {
                 throw HairPackException(HairPackError.BAD_ASSIGNMENT)
             }
             val changed = pack.copy(target = target, slots = slots)
-            val conflict = if (pack.enabled) HairPackRules.findConflict(changed, packs) else null
+            val conflict = if (pack.enabled) HairPackRules.findConflict(changed, packs, catalog) else null
             update(packs, changed.copy(enabled = pack.enabled && conflict == null))
             conflict
         }
@@ -111,7 +111,7 @@ class HairPackStore(private val root: File) {
             if (!HairPackRules.isValid(pack, pack.target, pack.slots, catalog)) {
                 throw HairPackException(HairPackError.NO_TARGET)
             }
-            HairPackRules.findConflict(pack, packs)?.let {
+            HairPackRules.findConflict(pack, packs, catalog)?.let {
                 throw HairPackException(HairPackError.TARGET_IN_USE, it.asset, it.pack.name)
             }
         }
@@ -124,13 +124,19 @@ class HairPackStore(private val root: File) {
     private fun update(packs: List<InstalledHairPack>, pack: InstalledHairPack) =
         writePacks(packs.map { if (it.id == pack.id) pack else it })
 
-    /** Unity cannot open the same bundle twice, so a model may be installed only once. */
+    /** Unity cannot open the same bundle twice, so a model or chibi file may be installed only once. */
     private fun checkModelsNotInstalled(pack: InstalledHairPack, packs: List<InstalledHairPack>) {
+        val own = pack.models.map { it.name to it.file } +
+            pack.chibi?.let { chibi ->
+                listOf(chibi.target to chibi.texture, chibi.target to chibi.atlas, chibi.target to chibi.skeleton)
+            }.orEmpty()
         for (other in packs) {
             if (other.id == pack.id) continue
-            val hashes = other.models.map { it.file.sha256 }.toSet()
-            pack.models.firstOrNull { it.file.sha256 in hashes }?.let {
-                throw HairPackException(HairPackError.MODEL_IN_OTHER_PACK, it.name, other.name)
+            val hashes = (other.models.map { it.file } +
+                other.chibi?.let { listOf(it.texture, it.atlas, it.skeleton) }.orEmpty())
+                .mapTo(HashSet()) { it.sha256 }
+            own.firstOrNull { (_, file) -> file.sha256 in hashes }?.let {
+                throw HairPackException(HairPackError.MODEL_IN_OTHER_PACK, it.first, other.name)
             }
         }
     }

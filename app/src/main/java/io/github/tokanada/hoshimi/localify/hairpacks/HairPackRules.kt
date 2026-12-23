@@ -1,16 +1,18 @@
 package io.github.tokanada.hoshimi.localify.hairpacks
 
 
-/** Which hair a pack replaces. Pure rules, shared by the UI and [HairPackStore]. */
+/** Which hair or outfit a pack replaces. Pure rules, shared by the UI and [HairPackStore]. */
 object HairPackRules {
-    /** Another enabled pack already replaces [asset]. */
+    /** Another enabled pack already replaces [asset] (a game file name, reported by its asset). */
     data class Conflict(val asset: String, val pack: InstalledHairPack)
 
     /**
      * Suggested assignment for a target: the main model on the target itself and the accessory
      * models, in order, on its accessory hairs. Accessory hairs without a model stay original.
+     * Outfit packs have nothing to assign.
      */
     fun defaultSlots(pack: InstalledHairPack, target: String, catalog: HairCatalog): Map<String, String> {
+        if (pack.type == HairPackType.OUTFIT) return emptyMap()
         val accessories = catalog.accessories(target).map { it.asset }
         return mapOf(target to pack.mainModel.id) + accessories.zip(pack.accessoryModels.map { it.id })
     }
@@ -25,6 +27,10 @@ object HairPackRules {
     }
 
     fun isValid(pack: InstalledHairPack, target: String?, slots: Map<String, String>, catalog: HairCatalog): Boolean {
+        if (pack.type == HairPackType.OUTFIT) {
+            if (target == null || catalog.outfit(pack.character, target) == null) return false
+            return slots.isEmpty()
+        }
         if (target == null || catalog.target(pack.character, target) == null) return false
         val accessories = catalog.accessories(target).map { it.asset }
         val targetModel = pack.model(slots[target]) ?: return false
@@ -35,12 +41,14 @@ object HairPackRules {
             slots.values.toSet().size == slots.size
     }
 
-    /** First hair of [pack] that another enabled pack already replaces. */
-    fun findConflict(pack: InstalledHairPack, packs: List<InstalledHairPack>): Conflict? {
+    /** First game file of [pack] that another enabled pack already claims. */
+    fun findConflict(pack: InstalledHairPack, packs: List<InstalledHairPack>, catalog: HairCatalog): Conflict? {
+        val outputs = HairPackFileList.outputs(pack, catalog)
+        if (outputs.isEmpty()) return null
         for (other in packs) {
             if (other.id == pack.id || !other.enabled) continue
-            val asset = pack.slots.keys.firstOrNull { it in other.slots }
-            if (asset != null) return Conflict(asset, other)
+            val claimed = HairPackFileList.outputs(other, catalog).mapTo(HashSet()) { it.path }
+            outputs.firstOrNull { it.path in claimed }?.let { return Conflict(it.asset, other) }
         }
         return null
     }

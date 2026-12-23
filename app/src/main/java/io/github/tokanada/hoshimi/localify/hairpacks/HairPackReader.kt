@@ -88,6 +88,28 @@ class HairPackReader(
                 icon = iconFile?.let { store(it, folder, "${model.id}.png") }
             )
         }
+
+        val chibi = manifest.chibi?.let { manifestChibi ->
+            val paths = listOf(manifestChibi.texture, manifestChibi.atlas, manifestChibi.skeleton)
+            for (path in paths) {
+                if (!seenFiles.add(path)) throw HairPackException(HairPackError.DUPLICATE_FILE, path)
+            }
+            val unpacked = paths.map { path ->
+                val file = files.remove(path) ?: throw HairPackException(HairPackError.FILE_MISSING, path)
+                if (file.size > MAX_CHIBI_BYTES) throw HairPackException(HairPackError.FILE_TOO_LARGE, path)
+                if (!startsWith(file.file, MODEL_MAGIC)) throw HairPackException(HairPackError.NOT_A_MODEL, path)
+                if (!seenModels.add(file.sha256)) {
+                    throw HairPackException(HairPackError.SAME_MODEL_TWICE, path)
+                }
+                file
+            }
+            InstalledHairChibi(
+                target = manifestChibi.target,
+                texture = store(unpacked[0], folder, CHIBI_TEXTURE_NAME),
+                atlas = store(unpacked[1], folder, CHIBI_ATLAS_NAME),
+                skeleton = store(unpacked[2], folder, CHIBI_SKELETON_NAME)
+            )
+        }
         files.keys.firstOrNull()?.let { throw HairPackException(HairPackError.UNLISTED_FILE, it) }
 
         return StagedHairPack(
@@ -98,7 +120,9 @@ class HairPackReader(
                 author = manifest.author?.trim()?.ifEmpty { null },
                 character = manifest.character,
                 dir = folder.name,
-                models = models
+                models = models,
+                type = manifest.type ?: HairPackType.HAIR,
+                chibi = chibi
             )
         )
     }
@@ -147,11 +171,10 @@ class HairPackReader(
 
     private fun parseManifest(text: String): HairPackManifest {
         try {
-            val content = text.removePrefix("﻿")
+            val content = text.removePrefix("\uFEFF")
             // Checked on its own first: a newer format may not decode at all.
-            if (json.decodeFromString<ManifestVersion>(content).formatVersion != 1) {
-                throw HairPackException(HairPackError.UNSUPPORTED_VERSION)
-            }
+            val version = json.decodeFromString<ManifestVersion>(content).formatVersion
+            if (version != 1 && version != 2) throw HairPackException(HairPackError.UNSUPPORTED_VERSION)
             return json.decodeFromString<HairPackManifest>(content)
         }
         catch (_: SerializationException) {
@@ -175,9 +198,50 @@ class HairPackReader(
         if (!catalog.hasCharacter(manifest.character)) {
             throw HairPackException(HairPackError.UNKNOWN_CHARACTER, manifest.character)
         }
-        if (manifest.models.count { it.role == HairModelRole.MAIN } != 1) {
-            throw HairPackException(HairPackError.MAIN_MODEL_COUNT)
+
+        val type = when (manifest.formatVersion) {
+            1 -> {
+                if (manifest.type != null || manifest.chibi != null) {
+                    throw HairPackException(HairPackError.MANIFEST_INVALID)
+                }
+                HairPackType.HAIR
+            }
+            2 -> manifest.type ?: throw HairPackException(HairPackError.MANIFEST_INVALID)
+            else -> throw HairPackException(HairPackError.UNSUPPORTED_VERSION)
         }
+
+        when (type) {
+            HairPackType.HAIR -> {
+                if (manifest.models.any { it.role != HairModelRole.MAIN && it.role != HairModelRole.ACCESSORY }) {
+                    throw HairPackException(HairPackError.MANIFEST_INVALID)
+                }
+                if (manifest.models.count { it.role == HairModelRole.MAIN } != 1) {
+                    throw HairPackException(HairPackError.MAIN_MODEL_COUNT)
+                }
+                manifest.chibi?.let { validateChibi(manifest.character, it) }
+            }
+            HairPackType.OUTFIT -> {
+                if (manifest.chibi != null) throw HairPackException(HairPackError.CHIBI_NOT_ALLOWED)
+                val bodies = manifest.models.count { it.role == HairModelRole.BODY }
+                val hairModels = manifest.models.count { it.role == HairModelRole.HAIR }
+                if (bodies != 1 || hairModels > 1 ||
+                    manifest.models.any { it.role != HairModelRole.BODY && it.role != HairModelRole.HAIR }) {
+                    throw HairPackException(HairPackError.OUTFIT_ROLES)
+                }
+                manifest.models.firstOrNull { it.role != HairModelRole.BODY && it.icon != null }?.let {
+                    throw HairPackException(HairPackError.ICON_NOT_BODY, it.icon!!)
+                }
+            }
+        }
+    }
+
+    private fun validateChibi(character: String, chibi: HairPackManifestChibi) {
+        if (!chibi.target.startsWith("$character-") || !ASSET_REGEX.matches(chibi.target)) {
+            throw HairPackException(HairPackError.BAD_CHIBI_TARGET, chibi.target)
+        }
+        val paths = listOf(chibi.texture, chibi.atlas, chibi.skeleton)
+        val duplicate = paths.groupingBy { it }.eachCount().entries.firstOrNull { it.value > 1 }?.key
+        if (duplicate != null) throw HairPackException(HairPackError.DUPLICATE_FILE, duplicate)
     }
 
     private fun store(unpacked: Unpacked, folder: File, name: String): HairPackFile {
@@ -192,12 +256,18 @@ class HairPackReader(
         const val MAX_ENTRIES = 64
         const val MAX_MANIFEST_BYTES = 1024L * 1024
         const val MAX_MODEL_BYTES = 32L * 1024 * 1024
+        const val MAX_CHIBI_BYTES = 8L * 1024 * 1024
         const val MAX_ICON_BYTES = 2L * 1024 * 1024
         const val MAX_ICON_PIXELS = 1024
         const val MAX_TOTAL_BYTES = 200L * 1024 * 1024
 
+        private const val CHIBI_TEXTURE_NAME = "_chibi_texture.unity3d"
+        private const val CHIBI_ATLAS_NAME = "_chibi_atlas.unity3d"
+        private const val CHIBI_SKELETON_NAME = "_chibi_skeleton.unity3d"
+
         private val ID_REGEX = Regex("[a-z0-9-]{1,64}")
         private val CHARACTER_REGEX = Regex("[a-z]{2,8}")
+        private val ASSET_REGEX = Regex("[a-z0-9]+(?:-[a-z0-9]+)*")
         private val MODEL_MAGIC = "UnityFS".toByteArray()
         private val PNG_HEADER = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
             0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52)  // signature, then the IHDR chunk header

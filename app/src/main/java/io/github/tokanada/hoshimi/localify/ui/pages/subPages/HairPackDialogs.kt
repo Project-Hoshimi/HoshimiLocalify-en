@@ -215,5 +215,9 @@ private fun errorText(error: Throwable, catalog: HairCatalog?): String {
         HairPackError.NO_TARGET -> stringResource(R.string.hair_pack_error_no_target)
         HairPackError.BAD_ASSIGNMENT -> stringResource(R.string.hair_pack_error_bad_assignment)
         HairPackError.PACK_NOT_FOUND -> stringResource(R.string.hair_pack_error_pack_not_found)
+        HairPackError.CHIBI_NOT_ALLOWED,
+        HairPackError.BAD_CHIBI_TARGET,
+        HairPackError.OUTFIT_ROLES -> stringResource(R.string.hair_pack_error_manifest_invalid)
+        HairPackError.ICON_NOT_BODY -> stringResource(R.string.hair_pack_error_bad_icon, first)
     }
 }
