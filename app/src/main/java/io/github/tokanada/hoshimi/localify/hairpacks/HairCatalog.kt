@@ -122,7 +122,7 @@ class HairCatalog(
 
         fun parse(text: String): HairCatalog {
             val file = json.decodeFromString<HairCatalogFile>(text)
-            require(file.formatVersion == 1) { "Unsupported hair catalog version ${file.formatVersion}" }
+            require(file.formatVersion == 1) { "Unsupported outfit catalog version ${file.formatVersion}" }
             return HairCatalog(file.characters, file.hairs, file.outfits)
         }
     }

@@ -132,7 +132,7 @@ class HairPackViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun requireCatalog(catalog: HairCatalog?): HairCatalog =
-        catalog ?: throw IOException("The hairstyle list is not available")
+        catalog ?: throw IOException("The outfit list is not available")
 
     /** ImageDecoder fails on truncated files, unlike BitmapFactory. */
     private fun canDecode(file: File): Boolean = try {

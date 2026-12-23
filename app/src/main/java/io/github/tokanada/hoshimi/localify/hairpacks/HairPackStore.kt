@@ -216,7 +216,7 @@ class HairPackStore(private val root: File) {
     private fun readIndex(): HairPackIndex {
         if (!indexFile.exists()) return HairPackIndex()
         val index = json.decodeFromString<HairPackIndex>(indexFile.readText())
-        require(index.formatVersion == 1) { "Unsupported hair pack index version ${index.formatVersion}" }
+        require(index.formatVersion == 1) { "Unsupported outfit pack index version ${index.formatVersion}" }
         return index
     }
 
