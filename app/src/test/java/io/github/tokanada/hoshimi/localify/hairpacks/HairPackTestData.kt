@@ -32,12 +32,12 @@ internal object HairPackTestData {
          ],
          "outfits":[
           {"id":"tst-cos-00","character":"tst","nameEn":"Shared","nameJa":"","body":"tst-cost-00","hair":"tst-hair-00","icon":"tst-cos-00","hairShared":true},
-          {"id":"tst-cos-01","character":"tst","nameEn":"Own","nameJa":"","body":"tst-cost-00","hair":"tst-hair-10","icon":"tst-cos-icon-01","bodyShared":true},
-          {"id":"tst-cos-02","character":"tst","nameEn":"Dup","nameJa":"","body":"tst-cost-00","hair":"tst-hair-20","icon":"tst-cos-02"},
+          {"id":"tst-cos-01","character":"tst","nameEn":"Own","nameJa":"","body":"tst-cost-00","hair":"tst-hair-10","icon":"tst-cos-icon-01","chibi":"tst-sd-01","bodyShared":true},
+          {"id":"tst-cos-02","character":"tst","nameEn":"Dup","nameJa":"","body":"tst-cost-00","hair":"tst-hair-20","icon":"tst-cos-02","chibi":"tst-sd-02"},
           {"id":"tst-cos-03","character":"tst","nameEn":"Dup","nameJa":"","body":"tst-cost-00","hair":"tst-hair-21","icon":"tst-cos-03"},
           {"id":"tst-cos-04","character":"tst","nameEn":"","nameJa":"日本語","body":"tst-cost-00","hair":"tst-hair-30","icon":"tst-cos-04"},
           {"id":"tst-cos-05","character":"tst","nameEn":"","nameJa":"","body":"tst-cost-00","hair":"tst-hair-31","icon":"tst-cos-05"},
-          {"id":"abc-cos-00","character":"abc","nameEn":"Other","nameJa":"","body":"abc-cost-00","hair":"abc-hair-00","icon":"abc-cos-00"}
+          {"id":"abc-cos-00","character":"abc","nameEn":"Other","nameJa":"","body":"abc-cost-00","hair":"abc-hair-00","icon":"abc-cos-00","chibi":"tst-sd-02"}
          ]}
         """
     )
@@ -78,9 +78,10 @@ internal object HairPackTestData {
         """{"id":"$id","name":"Name $id","role":"$role","file":"$file"""" +
             (if (icon) ""","icon":"icons/$id.png"""" else "") + "}"
 
-    fun chibiJson(target: String = "tst-hair-00", texture: String = "chibi/tex.unity3d",
+    fun chibiJson(target: String? = "tst-hair-00", texture: String = "chibi/tex.unity3d",
                   atlas: String = "chibi/atlas.unity3d", skeleton: String = "chibi/skel.unity3d") =
-        """{"target":"$target","texture":"$texture","atlas":"$atlas","skeleton":"$skeleton"}"""
+        "{" + (if (target != null) """"target":"$target",""" else "") +
+            """"texture":"$texture","atlas":"$atlas","skeleton":"$skeleton"}"""
 
     fun packJson(vararg models: String, id: String = "pack", character: String = "tst", version: Int = 1,
                  name: String = "Pack $id", type: String? = null, chibi: String? = null): String {
@@ -122,16 +123,19 @@ internal object HairPackTestData {
     }
 
     fun outfitPack(id: String = "pack", content: String = id, hair: Boolean = true, icon: Boolean = true,
-                   bodyId: String = "body", hairId: String = "hair", name: String = "Pack $id"): ByteArray {
+                   bodyId: String = "body", hairId: String = "hair", name: String = "Pack $id",
+                   chibi: Boolean = false): ByteArray {
         val models = ArrayList<String>()
         models += modelJson(bodyId, "body", icon = icon, file = "models/$bodyId.unity3d")
         if (hair) models += modelJson(hairId, "hair", file = "models/$hairId.unity3d")
-        val json = packJson(*models.toTypedArray(), id = id, name = name, version = 2, type = "outfit")
+        val json = packJson(*models.toTypedArray(), id = id, name = name, version = 2, type = "outfit",
+            chibi = if (chibi) chibiJson(target = null) else null)
         val entries = ArrayList<Pair<String, ByteArray>>()
         entries += "pack.json" to json.toByteArray()
         entries += "models/$bodyId.unity3d" to model("$content body")
         if (icon) entries += "icons/$bodyId.png" to png(8, 8)
         if (hair) entries += "models/$hairId.unity3d" to model("$content hair")
+        if (chibi) entries += chibiFiles(content)
         return zip(*entries.toTypedArray())
     }
 
@@ -145,38 +149,44 @@ internal object HairPackTestData {
             "pack.json" to json.toByteArray(),
             "models/main.unity3d" to model("$content main")
         )
-        if (withChibi) {
-            entries += "chibi/tex.unity3d" to model("$content chibi texture")
-            entries += "chibi/atlas.unity3d" to model("$content chibi atlas")
-            entries += "chibi/skel.unity3d" to model("$content chibi skeleton")
-        }
+        if (withChibi) entries += chibiFiles(content)
         return zip(*entries.toTypedArray())
     }
 
+    private fun chibiFiles(content: String) = listOf(
+        "chibi/tex.unity3d" to model("$content chibi texture"),
+        "chibi/atlas.unity3d" to model("$content chibi atlas"),
+        "chibi/skel.unity3d" to model("$content chibi skeleton")
+    )
+
     fun installedChibi(id: String = "pack", target: String = "tst-hair-00", chibiTarget: String = target,
-                       enabled: Boolean = false): InstalledHairPack {
+                       enabled: Boolean = false): InstalledHairPack =
+        installed(id, mapOf(target to "main"), target, enabled).copy(
+            type = HairPackType.HAIR,
+            chibi = chibi(id, chibiTarget)
+        )
+
+    private fun chibi(id: String, target: String?): InstalledHairChibi {
         fun file(name: String, content: String) =
             HairPackFile(name, sha256("$id/$content".toByteArray()), 10)
-        return installed(id, mapOf(target to "main"), target, enabled).copy(
-            type = HairPackType.HAIR,
-            chibi = InstalledHairChibi(
-                chibiTarget,
-                file("chibi_texture.unity3d", "texture"),
-                file("chibi_atlas.unity3d", "atlas"),
-                file("chibi_skeleton.unity3d", "skeleton")
-            )
+        return InstalledHairChibi(
+            target,
+            file("chibi_texture.unity3d", "texture"),
+            file("chibi_atlas.unity3d", "atlas"),
+            file("chibi_skeleton.unity3d", "skeleton")
         )
     }
 
     fun installedOutfit(id: String = "pack", target: String? = "tst-cos-00", enabled: Boolean = false,
-                        hair: Boolean = true): InstalledHairPack {
+                        hair: Boolean = true, withChibi: Boolean = false,
+                        character: String = "tst"): InstalledHairPack {
         fun file(name: String) = HairPackFile(name, sha256("$id/$name".toByteArray()), 10)
         val models = arrayListOf(
             InstalledHairModel("body", "Body", HairModelRole.BODY, file("body.unity3d"), file("body.png"))
         )
         if (hair) models += InstalledHairModel("hair", "Hair", HairModelRole.HAIR, file("hair.unity3d"))
-        return InstalledHairPack(id, "Pack $id", null, "tst", "$id-folder", models, enabled, target,
-            emptyMap(), HairPackType.OUTFIT, null)
+        return InstalledHairPack(id, "Pack $id", null, character, "$id-folder", models, enabled, target,
+            emptyMap(), HairPackType.OUTFIT, if (withChibi) chibi(id, null) else null)
     }
 
     fun installed(id: String, slots: Map<String, String> = emptyMap(), target: String? = slots.keys.firstOrNull(),

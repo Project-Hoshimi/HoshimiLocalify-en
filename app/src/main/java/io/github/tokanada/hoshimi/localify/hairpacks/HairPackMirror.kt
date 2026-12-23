@@ -33,7 +33,7 @@ class HairPackMirror(
      * New files are copied and checked first. Only then are outdated files removed and the new
      * ones renamed into place, so that the same model never sits under two names: Unity cannot open
      * a bundle twice. A file that cannot be copied is left out (the game uses the original hair).
-     * The three chibi files of an asset are installed or removed together.
+     * The three files of a chibi are installed or removed together.
      */
     fun apply(list: HairPackFileList): Result {
         if (list.files.isEmpty()) {

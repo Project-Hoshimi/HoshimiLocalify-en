@@ -51,6 +51,19 @@ class HairCatalogTest {
     }
 
     @Test
+    fun outfitChibiFallsBackToTheBodyAsset() {
+        fun chibi(character: String, id: String) = catalog.outfit(character, id)!!
+        assertEquals("tst-cost-00", chibi("tst", "tst-cos-00").chibiAsset)
+        assertTrue(catalog.isChibiShared(chibi("tst", "tst-cos-00")))
+        assertEquals("tst-sd-01", chibi("tst", "tst-cos-01").chibiAsset)
+        assertFalse(catalog.isChibiShared(chibi("tst", "tst-cos-01")))
+        // Shared with an outfit of another character that has its own body.
+        assertEquals("tst-sd-02", chibi("tst", "tst-cos-02").chibiAsset)
+        assertTrue(catalog.isChibiShared(chibi("tst", "tst-cos-02")))
+        assertTrue(catalog.isChibiShared(chibi("abc", "abc-cos-00")))
+    }
+
+    @Test
     fun outfitLabelsFallBackAndShowTheIdForRepeatedNames() {
         assertEquals("Shared", catalog.label("tst-cos-00"))
         assertEquals("Dup (tst-cos-02)", catalog.label("tst-cos-02"))
@@ -92,6 +105,14 @@ class HairCatalogTest {
         }
         assertEquals(entries.size, parsedTotal)
         val characters = assets.map { it.substringBefore('-') }.toSet()
+        for (outfit in shipped.outfits("smr") + shipped.outfits("stm") + shipped.outfits("lim")) {
+            val name = HairPackFileList.outfitChibiName(outfit.chibiAsset)
+            assertEquals(name, HairPackFileList.chibiFile(HairPackFileList.chibiTexturePath(name))?.first)
+        }
+        assertEquals("stm-casl-00", shipped.outfit("lim", "cos-lim-casl-00")?.chibiAsset)
+        assertEquals("smr-ggyt-01", shipped.outfit("smr", "cos-smr-ggyt-01")?.chibiAsset)
+        assertEquals(listOf("cos-smr-buny-00", "cos-smr-buny-99"),
+            shipped.outfits("smr").filter { shipped.isChibiShared(it) }.map { it.id })
         for (character in characters) {
             val labels = shipped.targets(character).map { shipped.label(it.asset) }
             assertEquals(labels.size, labels.toSet().size)

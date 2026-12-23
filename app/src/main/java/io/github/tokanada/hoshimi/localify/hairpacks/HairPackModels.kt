@@ -32,7 +32,7 @@ enum class HairPackError {
     NO_TARGET,
     BAD_ASSIGNMENT,
     PACK_NOT_FOUND,
-    CHIBI_NOT_ALLOWED,
+    CHIBI_TARGET_NOT_ALLOWED,
     BAD_CHIBI_TARGET,       // target asset
     OUTFIT_ROLES,
     ICON_NOT_BODY           // file name
@@ -81,7 +81,7 @@ data class HairPackManifestModel(
 
 @Serializable
 data class HairPackManifestChibi(
-    val target: String,
+    val target: String? = null,
     val texture: String,
     val atlas: String,
     val skeleton: String
@@ -107,10 +107,13 @@ data class InstalledHairModel(
     val icon: HairPackFile? = null
 )
 
-/** The optional chibi of a hair pack: three files, active only on its target hair. */
+/**
+ * The optional chibi of a pack: three files. The chibi of a hair pack is active only on its
+ * [target] hair; the chibi of an outfit pack has no target and follows the chosen outfit.
+ */
 @Serializable
 data class InstalledHairChibi(
-    val target: String,
+    val target: String? = null,
     val texture: HairPackFile,
     val atlas: HairPackFile,
     val skeleton: HairPackFile
@@ -144,9 +147,12 @@ data class InstalledHairPack(
     val isOutfit: Boolean get() = type == HairPackType.OUTFIT
     val hasChibi: Boolean get() = chibi != null
 
-    /** Whether the chibi is used for the chosen [target] (the target must equal the chibi's own). */
+    /**
+     * Whether the chibi is used for the chosen [target]. For hair packs the target must equal the
+     * chibi's own; the chibi of an outfit pack is used on every outfit.
+     */
     fun isChibiActive(target: String? = this.target): Boolean =
-        chibi != null && chibi.target == target
+        chibi != null && if (isOutfit) target != null else chibi.target == target
 
     /** Outfits with a shared default hair leave the pack's hair model out. */
     fun isHairLeftOut(catalog: HairCatalog): Boolean =
@@ -154,6 +160,9 @@ data class InstalledHairPack(
 
     fun isBodyShared(catalog: HairCatalog): Boolean =
         isOutfit && catalog.outfit(character, target)?.bodyShared == true
+
+    fun isChibiShared(catalog: HairCatalog): Boolean =
+        isOutfit && hasChibi && catalog.outfit(character, target)?.let { catalog.isChibiShared(it) } == true
 
     fun model(id: String?): InstalledHairModel? = models.firstOrNull { it.id == id }
 }

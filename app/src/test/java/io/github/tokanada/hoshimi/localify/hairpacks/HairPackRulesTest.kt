@@ -124,6 +124,20 @@ class HairPackRulesTest {
     }
 
     @Test
+    fun outfitsThatOnlyShareTheChibiConflict() {
+        val outfit = installedOutfit("a", target = "tst-cos-02", enabled = true, withChibi = true)
+        val other = installedOutfit("b", target = "abc-cos-00", enabled = true, withChibi = true, character = "abc")
+        assertEquals(HairPackRules.Conflict("tst-sd-02", other),
+            HairPackRules.findConflict(outfit, listOf(outfit, other), catalog))
+        assertTrue(outfit.isChibiShared(catalog))
+        assertFalse(outfit.copy(target = "tst-cos-01").isChibiShared(catalog))
+        // Without a chibi in both packs nothing is shared.
+        val plain = other.copy(chibi = null)
+        assertNull(HairPackRules.findConflict(outfit, listOf(outfit, plain), catalog))
+        assertFalse(plain.isChibiShared(catalog))
+    }
+
+    @Test
     fun carriesOverWhatIsStillValid() {
         val old = installed("a", mapOf(fancy to "main", "tst-hair-11" to "acc-1", "tst-hair-12" to "acc-2"), enabled = true)
         val fewer = HairPackRules.carryOver(old, installed("a", accessories = 1), catalog)
