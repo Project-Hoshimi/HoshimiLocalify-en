@@ -37,6 +37,7 @@ import io.github.tokanada.hoshimi.localify.hairpacks.HairPackFile
 import io.github.tokanada.hoshimi.localify.hairpacks.HairPackViewModel
 import io.github.tokanada.hoshimi.localify.hairpacks.HairPacksUiState
 import io.github.tokanada.hoshimi.localify.hairpacks.HairModelRole
+import io.github.tokanada.hoshimi.localify.hairpacks.HairPackRules
 import io.github.tokanada.hoshimi.localify.hairpacks.InstalledHairModel
 import io.github.tokanada.hoshimi.localify.hairpacks.InstalledHairPack
 import io.github.tokanada.hoshimi.localify.ui.components.IPButton
@@ -136,7 +137,9 @@ private fun HairPackItem(modifier: Modifier,
                          onEnabledChange: (Boolean) -> Unit,
                          onChange: () -> Unit,
                          onRemove: () -> Unit) {
-    IPGroupBox(modifier, catalog?.characterName(pack.character) ?: pack.character) {
+    val type = stringResource(if (pack.isOutfit) R.string.hair_pack_type_outfit else R.string.hair_pack_type_hair)
+    IPGroupBox(modifier, stringResource(R.string.hair_pack_heading,
+        catalog?.characterName(pack.character) ?: pack.character, type)) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
@@ -154,7 +157,10 @@ private fun HairPackItem(modifier: Modifier,
                 }
             }
 
-            if (pack.slots.isEmpty()) {
+            if (pack.isOutfit) {
+                OutfitCardInfo(pack, catalog)
+            }
+            else if (pack.slots.isEmpty()) {
                 Text(text = stringResource(R.string.hair_pack_no_target), fontSize = 14.sp)
             }
             else {
@@ -165,6 +171,10 @@ private fun HairPackItem(modifier: Modifier,
                             fontSize = 13.sp)
                     }
                 }
+            }
+
+            if (pack.hasChibi) {
+                ChibiInfo(pack, catalog, pack.target, pack.slots)
             }
 
             IPSwitch(text = stringResource(R.string.hair_pack_use), checked = pack.enabled) {
@@ -189,6 +199,69 @@ private fun HairPackItem(modifier: Modifier,
             }
         }
     }
+}
+
+
+@Composable
+private fun OutfitCardInfo(pack: InstalledHairPack, catalog: HairCatalog?) {
+    val target = pack.target
+    if (target == null || catalog == null || catalog.outfit(pack.character, target) == null) {
+        Text(text = stringResource(R.string.hair_pack_no_target), fontSize = 14.sp)
+        return
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(text = stringResource(R.string.hair_pack_target, catalog.label(target)), fontSize = 14.sp)
+        OutfitInfo(pack, catalog, target)
+    }
+}
+
+/** Notes shown for a chosen outfit target: whether the pack's hair is left out and whether the body is shared. */
+@Composable
+internal fun OutfitInfo(pack: InstalledHairPack, catalog: HairCatalog?, target: String?) {
+    if (catalog == null || target == null) return
+    val outfitPack = pack.copy(target = target)
+    if (!outfitPack.isOutfit || catalog.outfit(pack.character, target) == null) return
+    val hairLeftOut = pack.models.any { it.role == HairModelRole.HAIR } && outfitPack.isHairLeftOut(catalog)
+    val bodyShared = outfitPack.isBodyShared(catalog)
+    if (!hairLeftOut && !bodyShared) return
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        if (hairLeftOut) {
+            Text(text = stringResource(R.string.hair_pack_hair_not_used),
+                fontSize = 13.sp, color = Color.Gray)
+        }
+        if (bodyShared) {
+            Text(text = stringResource(R.string.hair_pack_body_shared),
+                fontSize = 13.sp, color = Color.Gray)
+        }
+    }
+}
+
+/** Notes shown for a pack with a chibi: whether it is active and whether accessories follow the choice. */
+@Composable
+internal fun ChibiInfo(pack: InstalledHairPack,
+                       catalog: HairCatalog?,
+                       target: String?,
+                       slots: Map<String, String>) {
+    if (!pack.hasChibi || target == null) return
+    val chibiTarget = pack.chibi?.target ?: return
+    if (!pack.isChibiActive(target)) {
+        Text(text = stringResource(R.string.hair_pack_chibi_not_active,
+                catalog?.label(chibiTarget) ?: chibiTarget),
+            fontSize = 13.sp, color = Color.Gray)
+    }
+    else if (catalog != null && accessoriesDiffer(pack, target, slots, catalog)) {
+        Text(text = stringResource(R.string.hair_pack_chibi_accessories),
+            fontSize = 13.sp, color = Color.Gray)
+    }
+}
+
+/** Whether the accessory slots of [target] differ from the pack's default accessory assignment. */
+internal fun accessoriesDiffer(pack: InstalledHairPack,
+                               target: String,
+                               slots: Map<String, String>,
+                               catalog: HairCatalog): Boolean {
+    val defaultSlots = HairPackRules.defaultSlots(pack, target, catalog)
+    return catalog.accessories(target).any { slots[it.asset] != defaultSlots[it.asset] }
 }
 
 
