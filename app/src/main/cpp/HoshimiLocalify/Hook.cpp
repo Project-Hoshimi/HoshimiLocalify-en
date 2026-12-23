@@ -7838,6 +7838,130 @@ namespace HoshimiLocal::HookMain {
         return true;
     }
 
+    // Loads models/<name> as a replacement bundle and hands it to onComplete; false and sets
+    // failure when the file cannot be read or the bundle cannot be loaded. The bundle is unloaded
+    // on failure, so the caller gets nothing on either path.
+    bool LoadReplacementBundleFile(const std::string& name, const std::filesystem::path& bundlePath,
+                                   void* onComplete, void* onComplete_invoke_mtd,
+                                   size_t* fileSize, std::string* failure) {
+        static auto byteKlass = Il2cppUtils::GetClass("mscorlib.dll", "System", "Byte");
+        if (!byteKlass) {
+            *failure = "System.Byte class not found";
+            return false;
+        }
+        using LoadFromMemoryInternal_t = void* (*)(void*, uint32_t);
+        static auto LoadFromMemory_Internal = reinterpret_cast<LoadFromMemoryInternal_t>(
+                Il2cppUtils::il2cpp_resolve_icall("UnityEngine.AssetBundle::LoadFromMemory_Internal(System.Byte[],System.UInt32)"));
+        if (!LoadFromMemory_Internal) {
+            *failure = "AssetBundle.LoadFromMemory_Internal icall not found";
+            return false;
+        }
+        using Unload_t = void (*)(void*, bool);
+        static auto Unload = reinterpret_cast<Unload_t>(
+                Il2cppUtils::il2cpp_resolve_icall("UnityEngine.AssetBundle::Unload(System.Boolean)"));
+        if (!Unload) {
+            *failure = "AssetBundle.Unload icall not found";
+            return false;
+        }
+
+        void* il2cppBytes = nullptr;
+        try {
+            std::ifstream file(bundlePath, std::ios::binary);
+            if (!file.is_open()) {
+                *failure = "cannot open bundle at " + bundlePath.string();
+            } else {
+                file.seekg(0, std::ios::end);
+                const auto tmpFileSize = file.tellg();
+                if (tmpFileSize <= 0) {
+                    *failure = "bundle is empty or unreadable at " + bundlePath.string();
+                } else {
+                    *fileSize = static_cast<size_t>(tmpFileSize);
+                    file.seekg(0, std::ios::beg);
+
+                    std::vector<uint8_t> bytes(*fileSize);
+                    file.read(reinterpret_cast<char*>(bytes.data()), *fileSize);
+                    if (!file.good()) {
+                        *failure = "failed to read bundle at " + bundlePath.string();
+                    } else {
+                        auto il2cppBytesArray = UnityResolve::UnityType::Array<uint8_t>::New(byteKlass, bytes.size());
+                        if (!il2cppBytesArray) {
+                            *failure = "failed to allocate managed byte array";
+                        } else {
+                            std::memcpy(reinterpret_cast<void*>(il2cppBytesArray->GetData()), bytes.data(), bytes.size());
+                            il2cppBytes = il2cppBytesArray;
+                        }
+                    }
+                }
+            }
+        } catch (const std::exception& e) {
+            *failure = std::string("exception: ") + e.what();
+        } catch (...) {
+            *failure = "unknown exception";
+        }
+
+        if (!il2cppBytes) {
+            return false;
+        }
+
+        void* bundle = LoadFromMemory_Internal(il2cppBytes, 0);
+        if (!bundle) {
+            *failure = "LoadFromMemory_Internal returned null";
+            return false;
+        }
+
+        // Invoke onComplete with the bundle, null (LoadError) and the trailing MethodInfo.
+        const auto onComplete_invoke = reinterpret_cast<void (*)(void*, void*, void*, void*)>(
+                onComplete_invoke_mtd->methodPointer
+        );
+        onComplete_invoke(onComplete, bundle, nullptr, onComplete_invoke_mtd);
+        return true;
+    }
+
+    // True when the name is exactly one of the three bundles of one character's chibi hair:
+    // spi_sd_chr_hair_<asset>, with optional .atlas and .skl suffixes. <asset> consists of
+    // lower-case letters, digits and hyphens.
+    bool IsChibiHairBundleName(std::string_view name) {
+        constexpr std::string_view prefix = "spi_sd_chr_hair_";
+        if (name.size() <= prefix.size() || !name.starts_with(prefix)) return false;
+        std::string_view asset = name.substr(prefix.size());
+        for (const std::string_view suffix : {std::string_view(), std::string_view(".atlas"), std::string_view(".skl")}) {
+            if (asset.size() > suffix.size() && asset.ends_with(suffix)) {
+                asset = asset.substr(0, asset.size() - suffix.size());
+                break;
+            }
+        }
+        if (asset.empty()) return false;
+        for (const char c : asset) {
+            if (!(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') && c != '-') return false;
+        }
+        return true;
+    }
+
+    // Decides once per asset whether all three chibi hair bundles can be replaced together: only
+    // when all three files exist. The decision is kept for the rest of the process, so official and
+    // replaced parts are never mixed when files appear later. A disabled asset never logs again.
+    namespace ChibiHairReplace {
+        std::mutex mutex{};
+        std::unordered_map<std::string, bool> decisions{};
+
+        bool IsEnabled(const std::string& asset) {
+            std::lock_guard lock(mutex);
+            const auto iter = decisions.find(asset);
+            if (iter != decisions.end()) return iter->second;
+            const bool enabled = std::all_of({"", ".atlas", ".skl"}, [&](const char* suffix) {
+                return std::filesystem::exists(Local::GetBasePath() / "models" /
+                        (std::string("spi_sd_chr_hair_") + asset + suffix + ".unity3d"));
+            });
+            decisions.emplace(asset, enabled);
+            return enabled;
+        }
+
+        void SetDisabled(const std::string& asset) {
+            std::lock_guard lock(mutex);
+            decisions.emplace(asset, false);
+        }
+    }
+
     DEFINE_HOOK(void, OctoAssetBundleLoader_LoadFromCacheOrDownload,
                 (void* self, Il2cppString* assetBundleName, void* onComplete, void* onProgress, void* method)) {
 
@@ -7859,17 +7983,57 @@ namespace HoshimiLocal::HookMain {
         // The game asks the bundle for an asset with the bundle's own name, without the extension.
         const auto requestedAsset = name.substr(0, name.size() - 8);
 
-        // Only hook mdl_chr_*_hair and mdl_chr_*_body models.
-        const auto modelPart = GetReplaceableModelPart(requestedAsset);
-        if (modelPart.empty()) {
-            return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
-        }
-
         // An official bundle must be asked for its own name, so forget any replacement name first.
         const auto useOriginal = [&]() {
             ModelReplaceNames::Remove(requestedAsset);
             OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
         };
+
+        // The 2D chibi hair consists of three bundles that must be replaced together. Their
+        // internal asset names already match the requested name, so none of the model mapping,
+        // validation or body rename applies to them.
+        if (IsChibiHairBundleName(requestedAsset)) {
+            if (Config::debugImageResourceLog) {
+                Log::DebugFmt("[ModelReplace] chibi hair bundle requested: %s", name.c_str());
+            }
+            const auto asset = requestedAsset.substr(std::string_view("spi_sd_chr_hair_").size());
+            if (!ChibiHairReplace::IsEnabled(asset)) {
+                return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
+            }
+            // Read from models/ (not local-files/models) to avoid FilesChecker wiping.
+            const auto bundlePath = Local::GetBasePath() / "models" / name;
+            if (!onComplete) {
+                Log::ErrorFmt("[ModelReplace] %s: onComplete is null, using original", name.c_str());
+                return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
+            }
+            const auto onComplete_klass = Il2cppUtils::get_class_from_instance(onComplete);
+            if (!onComplete_klass) {
+                Log::ErrorFmt("[ModelReplace] %s: onComplete class not found, using original", name.c_str());
+                return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
+            }
+            const auto onComplete_invoke_mtd = Il2cppUtils::il2cpp_class_get_method_from_name(
+                    onComplete_klass, "Invoke", 2);
+            if (!onComplete_invoke_mtd || !onComplete_invoke_mtd->methodPointer) {
+                Log::ErrorFmt("[ModelReplace] %s: onComplete.Invoke(2) not found or has no method pointer, using original", name.c_str());
+                return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
+            }
+            size_t fileSize = 0;
+            std::string failure;
+            if (!LoadReplacementBundleFile(requestedAsset, bundlePath, onComplete, onComplete_invoke_mtd, &fileSize, &failure)) {
+                // One failure means the other two would mix with the official part, so stop replacing.
+                Log::ErrorFmt("[ModelReplace] %s: %s, using original", name.c_str(), failure.c_str());
+                ChibiHairReplace::SetDisabled(asset);
+                return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
+            }
+            Log::InfoFmt("[ModelReplace] %s replaced (%zu bytes)", name.c_str(), fileSize);
+            return;
+        }
+
+        // Only hook mdl_chr_*_hair and mdl_chr_*_body models.
+        const auto modelPart = GetReplaceableModelPart(requestedAsset);
+        if (modelPart.empty()) {
+            return OctoAssetBundleLoader_LoadFromCacheOrDownload_Orig(self, assetBundleName, onComplete, onProgress, method);
+        }
 
         // Read from models/ (not local-files/models) to avoid FilesChecker wiping.
         const auto bundlePath = Local::GetBasePath() / "models" / name;
@@ -7897,19 +8061,6 @@ namespace HoshimiLocal::HookMain {
             return useOriginal();
         }
 
-        static auto byteKlass = Il2cppUtils::GetClass("mscorlib.dll", "System", "Byte");
-        if (!byteKlass) {
-            Log::ErrorFmt("[ModelReplace] %s: System.Byte class not found, using original", name.c_str());
-            return useOriginal();
-        }
-        using LoadFromMemoryInternal_t = void* (*)(void*, uint32_t);
-        static auto LoadFromMemory_Internal = reinterpret_cast<LoadFromMemoryInternal_t>(
-                Il2cppUtils::il2cpp_resolve_icall("UnityEngine.AssetBundle::LoadFromMemory_Internal(System.Byte[],System.UInt32)"));
-        if (!LoadFromMemory_Internal) {
-            Log::ErrorFmt("[ModelReplace] %s: AssetBundle.LoadFromMemory_Internal icall not found, using original", name.c_str());
-            return useOriginal();
-        }
-
         using GetAllAssetNames_t = UnityResolve::UnityType::Array<Il2cppString*>* (*)(void*);
         static auto GetAllAssetNames = reinterpret_cast<GetAllAssetNames_t>(
                 Il2cppUtils::il2cpp_resolve_icall("UnityEngine.AssetBundle::GetAllAssetNames()"));
@@ -7921,51 +8072,66 @@ namespace HoshimiLocal::HookMain {
             return useOriginal();
         }
 
-        void* il2cppBytes = nullptr;
+        void* bundle = nullptr;
         size_t fileSize = 0;
         std::string failure;
-        try {
-            std::ifstream file(bundlePath, std::ios::binary);
-            if (!file.is_open()) {
-                failure = "cannot open bundle at " + bundlePath.string();
+        {
+            // Load the replacement bundle into memory.
+            static auto byteKlass = Il2cppUtils::GetClass("mscorlib.dll", "System", "Byte");
+            if (!byteKlass) {
+                failure = "System.Byte class not found";
             } else {
-                file.seekg(0, std::ios::end);
-                const auto tmpFileSize = file.tellg();
-                if (tmpFileSize <= 0) {
-                    failure = "bundle is empty or unreadable at " + bundlePath.string();
+                using LoadFromMemoryInternal_t = void* (*)(void*, uint32_t);
+                static auto LoadFromMemory_Internal = reinterpret_cast<LoadFromMemoryInternal_t>(
+                        Il2cppUtils::il2cpp_resolve_icall("UnityEngine.AssetBundle::LoadFromMemory_Internal(System.Byte[],System.UInt32)"));
+                if (!LoadFromMemory_Internal) {
+                    failure = "AssetBundle.LoadFromMemory_Internal icall not found";
                 } else {
-                    fileSize = static_cast<size_t>(tmpFileSize);
-                    file.seekg(0, std::ios::beg);
-
-                    std::vector<uint8_t> bytes(fileSize);
-                    file.read(reinterpret_cast<char*>(bytes.data()), fileSize);
-                    if (!file.good()) {
-                        failure = "failed to read bundle at " + bundlePath.string();
-                    } else {
-                        auto il2cppBytesArray = UnityResolve::UnityType::Array<uint8_t>::New(byteKlass, bytes.size());
-                        if (!il2cppBytesArray) {
-                            failure = "failed to allocate managed byte array";
+                    void* il2cppBytes = nullptr;
+                    try {
+                        std::ifstream file(bundlePath, std::ios::binary);
+                        if (!file.is_open()) {
+                            failure = "cannot open bundle at " + bundlePath.string();
                         } else {
-                            std::memcpy(reinterpret_cast<void*>(il2cppBytesArray->GetData()), bytes.data(), bytes.size());
-                            il2cppBytes = il2cppBytesArray;
+                            file.seekg(0, std::ios::end);
+                            const auto tmpFileSize = file.tellg();
+                            if (tmpFileSize <= 0) {
+                                failure = "bundle is empty or unreadable at " + bundlePath.string();
+                            } else {
+                                fileSize = static_cast<size_t>(tmpFileSize);
+                                file.seekg(0, std::ios::beg);
+                                std::vector<uint8_t> bytes(fileSize);
+                                file.read(reinterpret_cast<char*>(bytes.data()), fileSize);
+                                if (!file.good()) {
+                                    failure = "failed to read bundle at " + bundlePath.string();
+                                } else {
+                                    auto il2cppBytesArray = UnityResolve::UnityType::Array<uint8_t>::New(byteKlass, bytes.size());
+                                    if (!il2cppBytesArray) {
+                                        failure = "failed to allocate managed byte array";
+                                    } else {
+                                        std::memcpy(reinterpret_cast<void*>(il2cppBytesArray->GetData()), bytes.data(), bytes.size());
+                                        il2cppBytes = il2cppBytesArray;
+                                    }
+                                }
+                            }
+                        }
+                    } catch (const std::exception& e) {
+                        failure = std::string("exception: ") + e.what();
+                    } catch (...) {
+                        failure = "unknown exception";
+                    }
+
+                    if (il2cppBytes) {
+                        bundle = LoadFromMemory_Internal(il2cppBytes, 0);
+                        if (!bundle) {
+                            failure = "LoadFromMemory_Internal returned null";
                         }
                     }
                 }
             }
-        } catch (const std::exception& e) {
-            failure = std::string("exception: ") + e.what();
-        } catch (...) {
-            failure = "unknown exception";
         }
-
-        if (!il2cppBytes) {
-            Log::ErrorFmt("[ModelReplace] %s: %s, using original", name.c_str(), failure.c_str());
-            return useOriginal();
-        }
-
-        void* bundle = LoadFromMemory_Internal(il2cppBytes, 0);
         if (!bundle) {
-            Log::ErrorFmt("[ModelReplace] %s: LoadFromMemory_Internal returned null, using original", name.c_str());
+            Log::ErrorFmt("[ModelReplace] %s: %s, using original", name.c_str(), failure.c_str());
             return useOriginal();
         }
 
